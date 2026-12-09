@@ -8,11 +8,11 @@ import math
 import time
 import threading
 from datetime import datetime
-import config
-from hardware_sim import SimulatedHardware
-from hardware_real import RealHardware
-import excel_report
-import resistance_engine
+from src import config
+from src.drivers.hardware_sim import SimulatedHardware
+from src.drivers.hardware_real import RealHardware
+from src.reporting import excel_report
+from src.core import resistance_engine
 
 logger = config.get_logger(__name__)
 OPENPYXL_AVAILABLE = excel_report.OPENPYXL_AVAILABLE

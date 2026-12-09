@@ -41,7 +41,7 @@ def is_real_hardware_mode(mode_str):
 BASE_DIR             = (
     os.path.dirname(os.path.abspath(sys.executable))
     if getattr(sys, "frozen", False)
-    else os.path.dirname(os.path.abspath(__file__))
+    else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
 DEFAULT_LOG_DIR      = os.path.join(BASE_DIR, "test_logs")
 DEBUG_LOG_DIR        = os.path.join(BASE_DIR, "logs")

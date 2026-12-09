@@ -6,8 +6,8 @@ import os
 import tkinter as tk
 from tkinter import messagebox
 
-import config
-from ui.plotting import redraw_plots_if_due
+from src import config
+from src.ui.plotting import redraw_plots_if_due
 
 
 def poll_queue(app):

@@ -1,5 +1,5 @@
-from ui.widgets import ToolTip
-from ui.dialogs import (
+from src.ui.widgets import ToolTip
+from src.ui.dialogs import (
     get_operator_guide_text,
     open_scope_setup_dialog,
     open_datalogger_setup_dialog,

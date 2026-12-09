@@ -17,9 +17,9 @@ BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-import config
-import hardware_sim
-import test_engine
+from src import config
+from src.drivers import hardware_sim
+from src.core import test_engine
 
 
 def _all_production_py_files():
@@ -40,13 +40,13 @@ class Test01SyntaxAndImports(unittest.TestCase):
             py_compile.compile(path, doraise=True)
 
     def test_clean_imports(self):
-        import config as _c
-        import hardware_sim as _hs
-        import hardware_real as _hr
-        import test_engine as _te
+        from src import config as _c
+        from src.drivers import hardware_sim as _hs
+        from src.drivers import hardware_real as _hr
+        from src.core import test_engine as _te
         import main_gui as _mg
-        import ui as _ui
-        import drivers as _drv
+        from src import ui as _ui
+        from src import drivers as _drv
 
         self.assertIsNotNone(_c)
         self.assertIsNotNone(_hs)
@@ -598,7 +598,7 @@ class Test07ScopeCustomConfig(unittest.TestCase):
             config.parse_volts_per_div("abc")
 
     def test_active_only_channel_scpi_and_trigger_validation(self):
-        from drivers.oscilloscope import KeysightInfiniiVisionScope, _resolve_scope_params
+        from src.drivers.oscilloscope import KeysightInfiniiVisionScope, _resolve_scope_params
 
         cfg = config.normalize_scope_config({
             "timebase_s": 0.015,
@@ -664,7 +664,7 @@ class Test07ScopeCustomConfig(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
     def test_yokogawa_gp10_srange_command_order(self):
-        from drivers.datalogger import YokogawaGPDriver
+        from src.drivers.datalogger import YokogawaGPDriver
 
         cmd_1v = YokogawaGPDriver.format_range_cmd(
             {"ch": "0003", "mode": "VOLT", "range": "1V", "span": (0.0, 1.0)}
@@ -752,7 +752,7 @@ class Test07ScopeCustomConfig(unittest.TestCase):
             def query(self, cmd):
                 return responses[cmd]
 
-        from drivers.oscilloscope import KeysightInfiniiVisionScope, _resolve_scope_params
+        from src.drivers.oscilloscope import KeysightInfiniiVisionScope, _resolve_scope_params
         drv = KeysightInfiniiVisionScope()
         fake = _FakeScope()
         cfg = config.normalize_scope_config({
@@ -808,7 +808,7 @@ class Test07ScopeCustomConfig(unittest.TestCase):
 
 class Test08PSUBeepNotification(unittest.TestCase):
     def test_mosfet_on_sends_syst_beep_and_ignores_visa_error(self):
-        import hardware_real
+        from src.drivers import hardware_real
 
         written = []
 
@@ -987,7 +987,7 @@ class Test08PSUBeepNotification(unittest.TestCase):
 
     def test_unified_timer_card_and_all_phase_countdowns(self):
         # 1) Verify UI layout uses "TIMER" header and has no "SOAK TIMER" GUI card label
-        with open(os.path.join(BASE_DIR, "ui", "panel_builder.py"), "r", encoding="utf-8") as fh:
+        with open(os.path.join(BASE_DIR, "src", "ui", "panel_builder.py"), "r", encoding="utf-8") as fh:
             gui_src = fh.read()
         self.assertIn('text="TIMER"', gui_src)
         self.assertNotIn('text="SOAK TIMER"', gui_src)
@@ -1041,7 +1041,7 @@ class Test08PSUBeepNotification(unittest.TestCase):
 
 class Test09CustomTemperatureSafety(unittest.TestCase):
     def test_presets_valid_custom_and_out_of_range_guards(self):
-        import hardware_real
+        from src.drivers import hardware_real
 
         # 1) All 4 presets remain intact and valid
         self.assertEqual(set(config.TEMP_PRESETS.values()), {60.0, 23.0, -20.0, -17.0})

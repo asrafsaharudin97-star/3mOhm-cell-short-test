@@ -16,20 +16,20 @@ from tkinter import messagebox, filedialog, font as tkfont
 import matplotlib
 matplotlib.use("TkAgg")
 
-import config
-from hardware_sim import SimulatedHardware, auto_detect_simulated
-from hardware_real import RealHardware, auto_detect_real_equipment
-from ui.tabs import build_about_tab, build_help_tab
-from ui.panel_builder import build_main_ui
-from ui.queue_handler import poll_queue
-from ui.test_actions import (
+from src import config
+from src.drivers.hardware_sim import SimulatedHardware, auto_detect_simulated
+from src.drivers.hardware_real import RealHardware, auto_detect_real_equipment
+from src.ui.tabs import build_about_tab, build_help_tab
+from src.ui.panel_builder import build_main_ui
+from src.ui.queue_handler import poll_queue
+from src.ui.test_actions import (
     on_verify_equipment as _run_verify_equipment,
     read_and_validate_test_params as _run_read_and_validate_test_params,
     on_start as _run_on_start,
 )
-from ui.settings_store import collect_persisted_settings, save_persisted_settings, load_persisted_settings
-from ui.plotting import downsample, update_vi_legend
-from ui.dialogs import (
+from src.ui.settings_store import collect_persisted_settings, save_persisted_settings, load_persisted_settings
+from src.ui.plotting import downsample, update_vi_legend
+from src.ui.dialogs import (
     open_scope_setup_dialog,
     open_datalogger_setup_dialog,
     show_pretest_verification_dialog,

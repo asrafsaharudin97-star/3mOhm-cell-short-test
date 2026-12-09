@@ -8,11 +8,11 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import messagebox
 
-import config
-from hardware_sim import SimulatedHardware
-from hardware_real import RealHardware
-from test_engine import AutomationEngine
-from ui.dialogs import show_resistance_verification_dialog
+from src import config
+from src.drivers.hardware_sim import SimulatedHardware
+from src.drivers.hardware_real import RealHardware
+from src.core.test_engine import AutomationEngine
+from src.ui.dialogs import show_resistance_verification_dialog
 
 
 def on_verify_equipment(app):

@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import tkinter as tk
 from tkinter import ttk, messagebox
-import config
+from src import config
 
 
 def show_pretest_verification_dialog(

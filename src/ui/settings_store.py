@@ -2,7 +2,7 @@
 # FILE: ui/settings_store.py
 # Local settings.json Persistence Helpers (Non-Sensitive Preferences)
 # =====================================================================
-import config
+from src import config
 
 
 def collect_persisted_settings(app):

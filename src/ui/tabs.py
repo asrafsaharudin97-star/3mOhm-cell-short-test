@@ -3,10 +3,11 @@
 # Embedded Notebook Tabs: About & Help / Guide
 # =====================================================================
 import os
+import sys
 import tkinter as tk
 from tkinter import ttk, messagebox
-import config
-from ui.dialogs import get_operator_guide_text
+from src import config
+from src.ui.dialogs import get_operator_guide_text
 
 
 def build_about_tab(app, parent):
@@ -71,14 +72,31 @@ def build_help_tab(app, parent):
     ).pack(side=tk.LEFT)
 
     def _open_troubleshoot():
-        ts_path = os.path.join(config.BASE_DIR, "troubleshoot.md")
-        if os.path.isfile(ts_path):
+        candidates = []
+        if getattr(sys, "frozen", False):
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                candidates.append(os.path.join(meipass, "troubleshoot.md"))
+                candidates.append(os.path.join(meipass, "docs", "troubleshoot.md"))
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            candidates.append(os.path.join(exe_dir, "troubleshoot.md"))
+            candidates.append(os.path.join(exe_dir, "docs", "troubleshoot.md"))
+        candidates.append(os.path.join(config.BASE_DIR, "docs", "troubleshoot.md"))
+        candidates.append(os.path.join(config.BASE_DIR, "troubleshoot.md"))
+        proj_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        candidates.append(os.path.join(proj_root, "docs", "troubleshoot.md"))
+        candidates.append(os.path.join(proj_root, "troubleshoot.md"))
+        ts_path = next((p for p in candidates if os.path.isfile(p)), None)
+        if ts_path:
             try:
                 os.startfile(ts_path)
             except Exception as exc:
                 messagebox.showerror("Open Guide Failed", f"Could not open troubleshoot.md:\n{exc}")
         else:
-            messagebox.showinfo("Troubleshooting Guide", f"Full guide not found at:\n{ts_path}")
+            messagebox.showinfo(
+                "Troubleshooting Guide",
+                f"Full guide not found at:\n{candidates[0] if candidates else 'troubleshoot.md'}",
+            )
 
     ttk.Button(
         hdr_bar, text="Open troubleshoot.md", command=_open_troubleshoot

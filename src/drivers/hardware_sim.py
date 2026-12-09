@@ -8,7 +8,7 @@ import threading
 import time
 import math
 import random
-import config
+from src import config
 
 try:
     import winsound
@@ -192,7 +192,7 @@ class SimulatedHardware:
         return self.configure_scope(scope_cfg, initial_ocv=initial_ocv, shunt_ratio=shunt_ratio)
 
     def configure_scope(self, scope_cfg, initial_ocv=4.2, shunt_ratio=None):
-        from drivers.oscilloscope import _resolve_scope_params
+        from src.drivers.oscilloscope import _resolve_scope_params
 
         time.sleep(0.2)
         cfg = config.normalize_scope_config(scope_cfg)
@@ -287,7 +287,7 @@ class SimulatedHardware:
         return os.path.exists(save_path) and os.path.getsize(save_path) > 0
 
     def capture_waveform(self, channels, save_csv_path):
-        from drivers.oscilloscope import write_scope_csv
+        from src.drivers.oscilloscope import write_scope_csv
 
         if not self.scope_armed:
             return {"triggered": False, "peak_current_a": None, "min_voltage_v": None, "points": 0, "clipped": False}

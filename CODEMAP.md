@@ -24,14 +24,14 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
                             | spawns worker thread + passes params dict
                             v
 +-----------------------------------------------------------------------+
-|  test_engine.py  (Block 3: AutomationEngine State Machine)            |
+|  src/core/test_engine.py  (Block 3: AutomationEngine State Machine)   |
 |   - Runs 5-step sequence, exports .xlsx, enforces safety      |
 |   - Sends ("LOG" | "STATUS" | "DATA" | "DONE") to msg_queue           |
 +--------------------+---------------------------------+----------------+
                      | Simulation mode                 | Real mode
                      v                                 v
 +-----------------------------------+   +-------------------------------+
-| hardware_sim.py (Block 2A)        |   | hardware_real.py (Block 2B)   |
+| src/drivers/hardware_sim.py (2A)  |   | src/drivers/hardware_real.py (2B) |
 | - SimulatedHardware               |   | - RealHardware                |
 | - auto_detect_simulated()         |   | - auto_detect_real_equipment()|
 +--------------------+--------------+   +--------------+----------------+
@@ -39,7 +39,7 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
                      +----------------+----------------+
                                       v
 +-----------------------------------------------------------------------+
-|  config.py  (Block 1: Constants, Default Addresses, Limits)   |
+|  src/config.py  (Block 1: Constants, Default Addresses, Limits)       |
 +-----------------------------------------------------------------------+
 ```
 
@@ -47,7 +47,7 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
 
 ## 2. File-by-File Breakdown
 
-### `config.py` (Block 1 — Configuration & Safety Constants)
+### `src/config.py` (Block 1 — Configuration & Safety Constants)
 - **Responsibilities**: Single source of truth for default paths, instrument addresses, GP10 channel mapping, MOSFET limits, shunt ratio, temperature presets, and thresholds.
 - **Key Constants**:
   - `MODE_SIMULATION = "SIMULATION (Dry Test)"`, `MODE_REAL_TEST = "CELL/BATTERY SHORT TEST"`, `MODE_HW_DRY_RUN = "HARDWARE DRY-RUN (PSU DUMMY CELL)"` (exclusively an Admin-gated `Mode:` dropdown option, with no top-bar toggle; hidden when logged out and auto-reset to `MODE_REAL_TEST` on Admin logout), `MODE_VERIFY_RES_REAL = "VERIFY RESISTANCE (< 3mOhm)"` (real hardware only), `OPERATION_MODES`, `is_verify_resistance_mode()`, `is_real_hardware_mode()`
@@ -68,7 +68,7 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
   - `DEFAULT_SOAK_MIN = 35.0`, `DEFAULT_PRE_SHORT_DELAY_S = 5.0`, `DEFAULT_SHORT_DURATION_MIN = 2.0` (`DEFAULT_SHORT_DURATION_S = 120.0`), bounded by `MIN_SHORT_DURATION_MIN = 0.1` to `MAX_SHORT_DURATION_MIN = 120.0` (`MAX_SHORT_SEC = 7200.0`) via `validate_short_duration_min()`, `WARN_CELL_TEMP_C = 75.0`, `MAX_SAFE_TEMP_C = 130.0`, `MAX_CONSECUTIVE_COMM_ERRORS = 3` (Comm-Loss Watchdog), `APP_SETTINGS_FILE` (`settings.json` non-sensitive persistence via `load_app_settings()`/`save_app_settings()`), `STOP_VOLTAGE_V = 0.10`, `STOP_TEMP_OFFSET_C = 10.0`, `PASS_DEBOUNCE_SEC = 5.0`
 - **Reads/Writes**: Pure constants; imported by all other 4 modules.
 
-### `hardware_sim.py` (Block 2A — Physics & Instrument Simulator)
+### `src/drivers/hardware_sim.py` (Block 2A — Physics & Instrument Simulator)
 - **`SimulatedHardware`**:
   - `__init__(self, shunt_ratio=config.SHUNT_RATIO_A_PER_MV)`: Initializes simulated chamber, cell thermal/electrical state, MOSFET state, and `inject_overheat` flag.
   - `connect(self, cfg, use_chamber=True, use_scope=False)`: Returns simulated connection status string and binds `core_channels`/`extra_channels` if provided.
@@ -81,7 +81,7 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
   - `close(self)`: Turns off MOSFET and chamber.
 - **`auto_detect_simulated(gp10_port=config.DEFAULT_GP10_PORT)`**: Returns simulated Equipment detection results dict (`chamber`, `psu`, `gp10`, `scope`, `logs`).
 
-### `hardware_real.py` + `drivers/` (Block 2B — Real Equipment Facade & Modular Adapters)
+### `src/drivers/hardware_real.py` + `src/drivers/` (Block 2B — Real Equipment Facade & Modular Adapters)
 - **`hardware_real.py` (Facade)**: Contains `RealHardware` and re-exports `auto_detect_real_equipment` so all existing imports remain 100% compatible.
 - **`drivers/visa_utils.py`**: `PYVISA_AVAILABLE`, `_visa_interface_tag()`, `_open_visa_resource()` (USB/USBTMC, GPIB, TCPIP, ASRL).
 - **`drivers/datalogger.py`**: `_BaseTCPDatalogger` (persistent TCP + 1x auto-reconnect), `_BaseYokogawaDriver` (shared Yokogawa SR/FD0 driver differing only by `CH_DIGITS = 4` vs `3` and `MODEL_TAG`), `YokogawaGPDriver`, `YokogawaDXFXDriver`, `_create_datalogger_driver()`.
@@ -89,7 +89,7 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
 - **`drivers/psu.py`**: `_BasePSUAdapter`, `SCPISinglePSU`, `SCPIDualPSU`, `HPLegacySinglePSU`, `HPLegacyMultiPSU`, `_create_psu_driver()`, `_match_psu_profile()`.
 - **`drivers/autodetect.py`**: `_get_local_subnets()`, `_probe_tcp_port()`, `_drain_yokogawa_banner()`, `_identify_lan_datalogger()`, `auto_detect_real_equipment()`.
 
-### `test_engine.py` + `resistance_engine.py` + `excel_report.py` (Block 3 — Automation State Machine & Excel Reporting)
+### `src/core/test_engine.py` + `src/core/resistance_engine.py` + `src/reporting/excel_report.py` (Block 3 — Automation State Machine & Excel Reporting)
 - **`excel_report.py`**: Standalone Excel workbook generators `export_short_circuit_report()` (6-section `Summary`, left-aligned wrapped cells, green/red `Final Verdict` highlight, charts, and `Raw_Data`) and `export_resistance_report()`.
 - **`resistance_engine.py`**: Standalone real-hardware-only 4-wire loop resistance verification routine (`run_resistance_sequence(engine, p)`) for `MODE_VERIFY_RES_REAL`, exported into `verify_internal_resistance/`.
 - **`AutomationEngine` (`test_engine.py`)**:
@@ -98,7 +98,7 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
   - `_log(text)`, `_status(text, bg, fg)`, `_data(elapsed_s, cell_t, amb_t, volt, curr_a, status_text, bg, fg)`: Pushes structured tuples to `msg_queue`.
   - `run_sequence(self, p)`: Orchestrates Step 1 connect/config and delegates phases to `_run_ramping()`, `_run_soaking()`, `_run_pre_short()`, and `_run_short_circuit()`, storing buffered rows as compact tuples while flushing `_recovery.csv` and exporting `.xlsx` in `finally:` into `cell_short_test/` (real) or `simulation/` (sim). Dispatches Verify Resistance (`MODE_VERIFY_RES_REAL`) to `run_resistance_sequence(p)` (real-hardware-only zero-arcing dual-PSU 4-wire check saved in `verify_internal_resistance/`).
 
-### `main_gui.py` + `ui/` (Block 4 — Tkinter + Matplotlib GUI)
+### `main_gui.py` + `src/ui/` (Block 4 — Tkinter + Matplotlib GUI)
 - **`ui/widgets.py`**: `ToolTip` hover tooltip (`wm_overrideredirect(True)`, 400ms delay, dynamic callable text, screen-edge clamping).
 - **`ui/dialogs.py`** (Compatibility Facade) + modular submodules: `ui/dialog_scope.py` (`open_scope_setup_dialog`), `ui/dialog_datalogger.py` (`open_datalogger_setup_dialog`), `ui/dialog_safety.py` (`show_pretest_verification_dialog`, `show_resistance_verification_dialog`, `show_admin_login_dialog`), and `ui/dialog_chamber.py` (`open_chamber_diagnostic_dialog`), plus `get_operator_guide_text()`.
 - **`ui/tabs.py`**: Embedded `About` and `Help / Guide` Notebook tab builders (`build_about_tab`, `build_help_tab`).

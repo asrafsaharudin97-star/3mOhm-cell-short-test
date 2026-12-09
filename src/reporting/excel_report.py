@@ -4,7 +4,7 @@
 # =====================================================================
 import os
 import math
-import config
+from src import config
 
 logger = config.get_logger(__name__)
 

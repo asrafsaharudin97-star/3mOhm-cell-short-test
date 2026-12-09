@@ -3,7 +3,7 @@
 # Programmable DC Power Supply Adapters (SCPI Single/Dual & HP Legacy)
 # =====================================================================
 import time
-import config
+from src import config
 
 
 class _BasePSUAdapter:

@@ -2,14 +2,14 @@
 # FILE: ui/dialogs.py
 # Compatibility facade re-exporting modular UI dialogs & Operator Guide
 # =====================================================================
-from ui.dialog_scope import open_scope_setup_dialog
-from ui.dialog_datalogger import open_datalogger_setup_dialog
-from ui.dialog_safety import (
+from src.ui.dialog_scope import open_scope_setup_dialog
+from src.ui.dialog_datalogger import open_datalogger_setup_dialog
+from src.ui.dialog_safety import (
     show_pretest_verification_dialog,
     show_resistance_verification_dialog,
     show_admin_login_dialog,
 )
-from ui.dialog_chamber import open_chamber_diagnostic_dialog
+from src.ui.dialog_chamber import open_chamber_diagnostic_dialog
 
 OPERATOR_GUIDE_TEXT = (
     "1. OPERATION MODES\n"

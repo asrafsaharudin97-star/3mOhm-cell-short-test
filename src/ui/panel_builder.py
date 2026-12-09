@@ -5,9 +5,9 @@
 import os
 import tkinter as tk
 from tkinter import ttk, scrolledtext
-import config
-from ui.widgets import ToolTip
-from ui.plotting import init_plots
+from src import config
+from src.ui.widgets import ToolTip
+from src.ui.plotting import init_plots
 
 
 def build_main_ui(app):

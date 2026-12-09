@@ -6,7 +6,7 @@ import time
 import tkinter as tk
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-import config
+from src import config
 
 
 def downsample(arr, step):

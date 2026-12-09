@@ -4,9 +4,9 @@
 # =====================================================================
 import socket
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import config
-from drivers.visa_utils import PYVISA_AVAILABLE, pyvisa, _visa_interface_tag, _open_visa_resource
-from drivers.psu import _match_psu_profile
+from src import config
+from src.drivers.visa_utils import PYVISA_AVAILABLE, pyvisa, _visa_interface_tag, _open_visa_resource
+from src.drivers.psu import _match_psu_profile
 
 logger = config.get_logger(__name__)
 

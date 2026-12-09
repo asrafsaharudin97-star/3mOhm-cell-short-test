@@ -5,10 +5,10 @@
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
-import config
-from hardware_real import RealHardware
-from hardware_sim import SimulatedHardware
-from ui.widgets import ToolTip
+from src import config
+from src.drivers.hardware_real import RealHardware
+from src.drivers.hardware_sim import SimulatedHardware
+from src.ui.widgets import ToolTip
 
 _SHORT_ROLES = {1: "Voltage", 2: "Shunt", 3: "Aux", 4: "Aux"}
 _PROBE_CHOICES = [("1X", 1), ("10X", 10)]

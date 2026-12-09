@@ -4,12 +4,12 @@
 # =====================================================================
 import math
 import time
-import config
-from drivers.visa_utils import PYVISA_AVAILABLE, pyvisa, _open_visa_resource
-from drivers.datalogger import _create_datalogger_driver
-from drivers.oscilloscope import _resolve_scope_params, _create_scope_driver, drain_scpi_errors, safe_visa_clear
-from drivers.psu import _create_psu_driver
-from drivers.autodetect import auto_detect_real_equipment  # noqa: F401 (re-exported)
+from src import config
+from src.drivers.visa_utils import PYVISA_AVAILABLE, pyvisa, _open_visa_resource
+from src.drivers.datalogger import _create_datalogger_driver
+from src.drivers.oscilloscope import _resolve_scope_params, _create_scope_driver, drain_scpi_errors, safe_visa_clear
+from src.drivers.psu import _create_psu_driver
+from src.drivers.autodetect import auto_detect_real_equipment  # noqa: F401 (re-exported)
 
 logger = config.get_logger(__name__)
 

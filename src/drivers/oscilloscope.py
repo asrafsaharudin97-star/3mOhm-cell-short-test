@@ -6,7 +6,7 @@
 import csv
 import os
 import time
-import config
+from src import config
 
 logger = config.get_logger(__name__)
 

@@ -6,7 +6,7 @@ import threading
 from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, scrolledtext
-import config
+from src import config
 
 
 def open_chamber_diagnostic_dialog(app):
@@ -15,8 +15,8 @@ def open_chamber_diagnostic_dialog(app):
         app._chamber_diag_win.lift()
         return app._chamber_diag_win
 
-    from hardware_real import RealHardware
-    from hardware_sim import SimulatedHardware
+    from src.drivers.hardware_real import RealHardware
+    from src.drivers.hardware_sim import SimulatedHardware
 
     is_real = config.is_real_hardware_mode(app.var_mode.get())
     hw = RealHardware() if is_real else SimulatedHardware()

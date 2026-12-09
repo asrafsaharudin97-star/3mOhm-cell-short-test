@@ -4,7 +4,7 @@
 # =====================================================================
 import tkinter as tk
 from tkinter import ttk, messagebox
-import config
+from src import config
 
 
 def open_datalogger_setup_dialog(app):

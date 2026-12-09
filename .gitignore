@@ -6,6 +6,9 @@ dist/
 *.spec
 logs/
 test_logs/
+data/raw/
+data/reports/
+~$*
 .venv/
 venv/
 .idea/
