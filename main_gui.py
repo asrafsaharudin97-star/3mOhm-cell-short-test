@@ -50,6 +50,11 @@ class CellShortGUI:
         self.root.title(f"Cell Short Automation {config.APP_VERSION}")
         self.root.geometry("1260x820")
         self.root.minsize(1024, 680)
+        try:
+            if self.root.state() != "withdrawn":
+                self.root.state("zoomed")
+        except tk.TclError:
+            pass
         self._apply_window_icon()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -349,7 +354,7 @@ class CellShortGUI:
                 self.cmb_inj_psu_profile, self.ent_inj_psu_gpib, self.cmb_inj_psu_ch,
                 self.cmb_dl_profile, self.ent_gp10_ip, self.ent_gp10_port,
                 self.btn_cfg_gp10, self.chk_auto_cfg_dl,
-                self.chk_use_scope, self.cmb_scope_profile, self.ent_sc_gpib, self.btn_cfg_scope,
+                self.chk_use_scope, self.lbl_scope_profile, self.ent_sc_gpib, self.btn_cfg_scope,
             ):
                 w.config(state=tk.DISABLED)
 
@@ -387,7 +392,10 @@ class CellShortGUI:
         if self.is_running:
             return
         enabled = self.var_use_scope.get()
-        self.cmb_scope_profile.config(state="readonly" if enabled else tk.DISABLED)
+        self.lbl_scope_profile.config(
+            state=tk.NORMAL if enabled else tk.DISABLED,
+            foreground="#212529" if enabled else "#6c757d",
+        )
         self.ent_sc_gpib.config(state=tk.NORMAL if enabled else tk.DISABLED)
         self.btn_cfg_scope.config(state=tk.NORMAL if enabled else tk.DISABLED)
         if not enabled:

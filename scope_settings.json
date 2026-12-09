@@ -3,8 +3,8 @@
   "ch1_probe": 1,
   "ch2_probe": 1,
   "advanced_manual": true,
-  "ch2_scale_v": 2.0,
-  "timebase_s": 0.0005,
+  "ch2_scale_v": 0.01,
+  "timebase_s": 0.05,
   "trigger_auto": false,
   "trigger_manual_v": 3.15,
   "channels": [
@@ -12,13 +12,13 @@
       "ch": 1,
       "active": true,
       "probe": 1,
-      "scale_v": 2.0
+      "scale_v": 1.0
     },
     {
       "ch": 2,
       "active": true,
       "probe": 1,
-      "scale_v": 2.0
+      "scale_v": 0.01
     },
     {
       "ch": 3,

@@ -1566,8 +1566,11 @@ class Test17RemovedUnusedModels(unittest.TestCase):
             app = main_gui.CellShortGUI(root)
             app._settings_path = cfg_path
             app._load_persisted_settings()
+            from tkinter import ttk
             self.assertEqual(app.var_dl_profile.get(), config.DEFAULT_DATALOGGER_PROFILE)
             self.assertEqual(app.var_scope_profile.get(), config.DEFAULT_SCOPE_PROFILE)
+            self.assertIsInstance(app.lbl_scope_profile, ttk.Label)
+            self.assertNotIsInstance(app.lbl_scope_profile, ttk.Combobox)
         finally:
             root.destroy()
             shutil.rmtree(tmp_dir, ignore_errors=True)

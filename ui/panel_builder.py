@@ -65,7 +65,7 @@ def build_main_ui(app):
     left_scroll_wrap = ttk.Frame(left)
     left_scroll_wrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
 
-    left_canvas = tk.Canvas(left_scroll_wrap, highlightthickness=0, width=355)
+    left_canvas = tk.Canvas(left_scroll_wrap, highlightthickness=0, width=400)
     left_vbar = ttk.Scrollbar(left_scroll_wrap, orient=tk.VERTICAL, command=left_canvas.yview)
     left_inner = ttk.Frame(left_canvas)
     left_win_id = left_canvas.create_window((0, 0), window=left_inner, anchor="nw")
@@ -98,9 +98,10 @@ def build_main_ui(app):
     left_canvas.bind("<Leave>", lambda _e: left_canvas.unbind_all("<MouseWheel>"))
 
     # --- 1. OPERATION MODE, SAMPLE & SAVE FOLDER ---
-    f1 = ttk.LabelFrame(left_inner, text="1. Operation Mode & Data Storage", padding=6)
-    f1.pack(fill=tk.X, pady=4)
-    f1.columnconfigure(0, minsize=128)
+    f1 = ttk.LabelFrame(left_inner, text="1. Operation Mode & Data Storage", padding=(6, 4))
+    f1.pack(fill=tk.X, pady=2)
+    f1.columnconfigure(0, minsize=120)
+    f1.columnconfigure(1, weight=1)
 
     ttk.Label(f1, text="Mode:").grid(row=0, column=0, sticky="w")
     app.var_mode = tk.StringVar(value=config.MODE_REAL_TEST)
@@ -153,11 +154,14 @@ def build_main_ui(app):
     app.chk_ff.grid_remove()
 
     # --- 2. Equipment Connections ---
-    f2 = ttk.LabelFrame(left_inner, text="2. Equipment Connections", padding=6)
-    f2.pack(fill=tk.X, pady=4)
+    f2 = ttk.LabelFrame(left_inner, text="2. Equipment Connections", padding=(6, 4))
+    f2.pack(fill=tk.X, pady=2)
+    f2.columnconfigure(0, minsize=108)
+    f2.columnconfigure(1, weight=1)
+    f2.columnconfigure(2, minsize=58)
 
     f2_btn_bar = ttk.Frame(f2)
-    f2_btn_bar.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+    f2_btn_bar.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 4))
     f2_btn_bar.columnconfigure(0, weight=3)
     f2_btn_bar.columnconfigure(1, weight=1)
 
@@ -266,12 +270,12 @@ def build_main_ui(app):
 
     ttk.Label(f2, text="Datalogger IP:").grid(row=8, column=0, sticky="w", pady=1)
     app.ent_gp10_ip = ttk.Entry(f2, textvariable=app.var_gp10_ip, width=19)
-    app.ent_gp10_ip.grid(row=8, column=1, padx=4, pady=1)
+    app.ent_gp10_ip.grid(row=8, column=1, padx=4, pady=1, sticky="ew")
     app.badge_gp10 = app._make_badge(f2, 8, 2)
 
     ttk.Label(f2, text="Port:").grid(row=9, column=0, sticky="w", pady=1)
     app.ent_gp10_port = ttk.Entry(f2, textvariable=app.var_gp10_port, width=19)
-    app.ent_gp10_port.grid(row=9, column=1, padx=4, pady=1)
+    app.ent_gp10_port.grid(row=9, column=1, padx=4, pady=1, sticky="ew")
 
     app.btn_cfg_gp10 = ttk.Button(
         f2, text=f"⚙ Configure {config.get_datalogger_short_name(app.var_dl_profile.get())} Channels... (4 Primary + 0 Extra)",
@@ -291,13 +295,13 @@ def build_main_ui(app):
     app.chk_use_scope.grid(row=12, column=0, columnspan=3, sticky="w", pady=(4, 1))
 
     ttk.Label(f2, text="Scope Type:").grid(row=13, column=0, sticky="w", pady=1)
-    app.cmb_scope_profile = ttk.Combobox(
+    app.lbl_scope_profile = ttk.Label(
         f2, textvariable=app.var_scope_profile,
-        values=list(config.SCOPE_PROFILES.keys()),
-        state="disabled", width=27
+        foreground="#6c757d", state=tk.DISABLED,
+        wraplength=260, justify=tk.LEFT
     )
-    app.cmb_scope_profile.grid(row=13, column=1, columnspan=2, padx=(4, 0), pady=1, sticky="ew")
-    app.cmb_scope_profile.bind("<<ComboboxSelected>>", app._on_change_scope_profile)
+    app.lbl_scope_profile.grid(row=13, column=1, columnspan=2, padx=(4, 0), pady=1, sticky="w")
+    app.cmb_scope_profile = app.lbl_scope_profile
 
     ttk.Label(f2, text="Oscilloscope:").grid(row=14, column=0, sticky="w", pady=1)
     app.ent_sc_gpib = ttk.Combobox(
@@ -314,8 +318,8 @@ def build_main_ui(app):
     app.btn_cfg_scope.grid(row=15, column=0, columnspan=3, sticky="ew", pady=(2, 1))
 
     # --- 3. TEST PARAMETERS ---
-    f3 = ttk.LabelFrame(left_inner, text="3. Test Parameters", padding=6)
-    f3.pack(fill=tk.X, pady=4)
+    f3 = ttk.LabelFrame(left_inner, text="3. Test Parameters", padding=(6, 4))
+    f3.pack(fill=tk.X, pady=2)
     f3.columnconfigure(0, minsize=128)
     f3.columnconfigure(1, weight=1)
 
@@ -326,11 +330,11 @@ def build_main_ui(app):
         values=list(config.TEMP_PRESETS.keys()) + [config.TEMP_PRESET_CUSTOM],
         state="readonly", width=22
     )
-    app.cmb_temp_preset.grid(row=0, column=1, padx=4, pady=2)
+    app.cmb_temp_preset.grid(row=0, column=1, padx=4, pady=1, sticky="ew")
     app.cmb_temp_preset.bind("<<ComboboxSelected>>", app._on_temp_preset_changed)
 
     app.frm_custom_temp = ttk.Frame(f3)
-    app.frm_custom_temp.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 2))
+    app.frm_custom_temp.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 1))
     ttk.Label(app.frm_custom_temp, text="Custom Temp:").pack(side=tk.LEFT)
     app.var_custom_temp = tk.StringVar(value="23.0")
     app.ent_custom_temp = ttk.Entry(
@@ -343,57 +347,57 @@ def build_main_ui(app):
     ttk.Label(f3, text="Soak (30-45 min):").grid(row=2, column=0, sticky="w")
     app.var_soak = tk.StringVar(value=str(config.DEFAULT_SOAK_MIN))
     app.ent_soak = ttk.Entry(f3, textvariable=app.var_soak, width=24)
-    app.ent_soak.grid(row=2, column=1, padx=4, pady=2)
+    app.ent_soak.grid(row=2, column=1, padx=4, pady=1, sticky="ew")
 
     ttk.Label(f3, text="MOSFET Volt (V):").grid(row=3, column=0, sticky="w")
     app.var_mv = tk.StringVar(value=str(config.MOSFET_DEFAULT_VOLT))
     app.ent_mv = ttk.Entry(f3, textvariable=app.var_mv, width=24)
-    app.ent_mv.grid(row=3, column=1, padx=4, pady=2)
+    app.ent_mv.grid(row=3, column=1, padx=4, pady=1, sticky="ew")
 
     ttk.Label(f3, text="Shunt Ratio (A/mV):").grid(row=4, column=0, sticky="w")
     app.var_shunt = tk.StringVar(value=str(config.SHUNT_RATIO_A_PER_MV))
     app.ent_shunt = ttk.Entry(f3, textvariable=app.var_shunt, width=24)
-    app.ent_shunt.grid(row=4, column=1, padx=4, pady=2)
+    app.ent_shunt.grid(row=4, column=1, padx=4, pady=1, sticky="ew")
 
     ttk.Label(f3, text="Pre-Short Delay (s):").grid(row=5, column=0, sticky="w")
     app.var_pre_short = tk.StringVar(value=str(config.DEFAULT_PRE_SHORT_DELAY_S))
     app.ent_pre_short = ttk.Entry(f3, textvariable=app.var_pre_short, width=24)
-    app.ent_pre_short.grid(row=5, column=1, padx=4, pady=2)
+    app.ent_pre_short.grid(row=5, column=1, padx=4, pady=1, sticky="ew")
 
     ttk.Label(f3, text="Short Duration (min):").grid(row=6, column=0, sticky="w")
     app.var_short_dur = tk.StringVar(value=f"{config.DEFAULT_SHORT_DURATION_MIN:g}")
     app.ent_short_dur = ttk.Entry(f3, textvariable=app.var_short_dur, width=24)
-    app.ent_short_dur.grid(row=6, column=1, padx=4, pady=2)
+    app.ent_short_dur.grid(row=6, column=1, padx=4, pady=1, sticky="ew")
 
     ttk.Label(f3, text="Inject Current (A):").grid(row=7, column=0, sticky="w")
     app.var_inj_curr = tk.StringVar(value=str(config.DEFAULT_INJ_CURRENT_A))
     app.ent_inj_curr = ttk.Entry(f3, textvariable=app.var_inj_curr, width=24, state=tk.DISABLED)
-    app.ent_inj_curr.grid(row=7, column=1, padx=4, pady=2)
+    app.ent_inj_curr.grid(row=7, column=1, padx=4, pady=1, sticky="ew")
 
     ttk.Label(f3, text="Inj. Volt Limit (V):").grid(row=8, column=0, sticky="w")
     app.var_inj_vlim = tk.StringVar(value=str(config.DEFAULT_INJ_VOLT_LIMIT_V))
     app.ent_inj_vlim = ttk.Entry(f3, textvariable=app.var_inj_vlim, width=24, state=tk.DISABLED)
-    app.ent_inj_vlim.grid(row=8, column=1, padx=4, pady=2)
+    app.ent_inj_vlim.grid(row=8, column=1, padx=4, pady=1, sticky="ew")
 
     ttk.Label(f3, text="Dummy Cell OCV (V):").grid(row=9, column=0, sticky="w")
     app.var_dummy_ocv = tk.StringVar(value=str(config.DEFAULT_DUMMY_CELL_OCV_V))
     app.ent_dummy_ocv = ttk.Entry(f3, textvariable=app.var_dummy_ocv, width=24, state=tk.DISABLED)
-    app.ent_dummy_ocv.grid(row=9, column=1, padx=4, pady=2)
+    app.ent_dummy_ocv.grid(row=9, column=1, padx=4, pady=1, sticky="ew")
 
     ttk.Label(f3, text="Dummy Cell Current Limit (A):").grid(row=10, column=0, sticky="w")
     app.var_dummy_curr = tk.StringVar(value=str(config.DEFAULT_DUMMY_CELL_CURR_A))
     app.ent_dummy_curr = ttk.Entry(f3, textvariable=app.var_dummy_curr, width=24, state=tk.DISABLED)
-    app.ent_dummy_curr.grid(row=10, column=1, padx=4, pady=2)
+    app.ent_dummy_curr.grid(row=10, column=1, padx=4, pady=1, sticky="ew")
 
     app.var_cutoff = tk.BooleanVar(value=True)
     app.chk_cutoff = ttk.Checkbutton(f3, text="Auto Cut-Off if Cell Temp > 130°C", variable=app.var_cutoff)
-    app.chk_cutoff.grid(row=11, column=0, columnspan=2, sticky="w", pady=2)
+    app.chk_cutoff.grid(row=11, column=0, columnspan=2, sticky="w", pady=1)
 
     app.var_return_ambient = tk.BooleanVar(value=False)
     app.chk_return_ambient = ttk.Checkbutton(
         f3, text="Return Chamber to 23°C After Test", variable=app.var_return_ambient
     )
-    app.chk_return_ambient.grid(row=12, column=0, columnspan=2, sticky="w", pady=2)
+    app.chk_return_ambient.grid(row=12, column=0, columnspan=2, sticky="w", pady=1)
 
     # --- RIGHT PANEL: STATUS, METRIC CARDS, SYSTEM EVENT LOG (BOTTOM) & LIVE PLOTS ---
     top_r = ttk.Frame(right)

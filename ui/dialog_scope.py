@@ -42,11 +42,10 @@ def open_scope_setup_dialog(app):
     top_box.pack(fill=tk.X, pady=(0, 6))
 
     ttk.Label(top_box, text="Oscilloscope Type:").grid(row=0, column=0, sticky="w", pady=3)
-    cmb_popup_scope = ttk.Combobox(
+    ttk.Label(
         top_box, textvariable=app.var_scope_profile,
-        values=list(config.SCOPE_PROFILES.keys()), state="readonly", width=40
-    )
-    cmb_popup_scope.grid(row=0, column=1, columnspan=2, padx=(8, 0), pady=3, sticky="ew")
+        font=("Segoe UI", 9, "bold"), foreground="#212529"
+    ).grid(row=0, column=1, columnspan=2, padx=(8, 0), pady=3, sticky="w")
 
     ttk.Label(top_box, text="Battery / Peak Current Profile:").grid(row=1, column=0, sticky="w", pady=3)
     ttk.Combobox(top_box, textvariable=v_preset, values=preset_labels, state="readonly", width=30).grid(
@@ -290,12 +289,6 @@ def open_scope_setup_dialog(app):
     ttk.Button(btn_bar, text="Save & Close", command=_on_save_scope).pack(side=tk.RIGHT)
     btn_bar.pack(fill=tk.X, pady=(6, 0))
 
-    def _sync_scope_popup(_evt=None):
-        sc_short = config.get_scope_short_name(app.var_scope_profile.get())
-        win.title(f"Configure Oscilloscope — {sc_short}")
-        app._update_scope_btn_label()
-
-    cmb_popup_scope.bind("<<ComboboxSelected>>", _sync_scope_popup)
     for r in ch_rows:
         _apply_row_state(r)
     _refresh_trigger_sources()
