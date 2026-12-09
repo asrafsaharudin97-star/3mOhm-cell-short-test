@@ -10,3 +10,6 @@ test_logs/
 venv/
 .idea/
 .vscode/
+build_exe.bat
+CellShortAutomation_App/
+settings.json

@@ -25,24 +25,6 @@ except ImportError:
     OPENPYXL_AVAILABLE = False
 
 
-def _play_mosfet_on_beep():
-    """Play a short non-blocking PC audible cue when MOSFET turns ON (best-effort)."""
-    if os.environ.get("PYTEST_CURRENT_TEST") or "unittest" in sys.modules:
-        return
-
-    def _beep_worker():
-        try:
-            import winsound
-            winsound.Beep(1200, 250)
-        except Exception:
-            pass
-
-    try:
-        threading.Thread(target=_beep_worker, daemon=True, name="mosfet-beep").start()
-    except Exception:
-        pass
-
-
 class AutomationEngine:
     def __init__(self, msg_queue, stop_event, pause_event=None):
         self.msg_queue = msg_queue
@@ -59,6 +41,17 @@ class AutomationEngine:
 
     def update_params(self, new_params):
         """Thread-safely update active test parameters during PAUSE and record audit trail."""
+        new_params = dict(new_params)
+        if "target_temp" in new_params:
+            new_params["target_temp"] = config.validate_test_temp(new_params["target_temp"])
+        if "short_duration_min" in new_params:
+            dur_min = config.validate_short_duration_min(new_params["short_duration_min"])
+            new_params["short_duration_min"] = dur_min
+            new_params["short_duration_s"] = dur_min * 60.0
+        elif "short_duration_s" in new_params:
+            dur_min = config.validate_short_duration_min(float(new_params["short_duration_s"]) / 60.0)
+            new_params["short_duration_min"] = dur_min
+            new_params["short_duration_s"] = dur_min * 60.0
         changes = []
         with self._params_lock:
             for k, new_val in new_params.items():
@@ -161,7 +154,17 @@ class AutomationEngine:
             raise PermissionError("Hardware Dry-Run (PSU Dummy) requires Admin Login.")
         admin_bypass = bool(p.get("admin_bypass", False))
         ts_file = datetime.now().strftime("%Y%m%d_%H%M%S")
-        temp_tag = f"{int(p['target_temp'])}C" if use_chamber else "AMB"
+        if use_chamber or "target_temp" in p:
+            p["target_temp"] = config.validate_test_temp(p["target_temp"])
+        if "short_duration_min" in p:
+            short_dur_min = config.validate_short_duration_min(p["short_duration_min"])
+        elif "short_duration_s" in p:
+            short_dur_min = config.validate_short_duration_min(float(p["short_duration_s"]) / 60.0)
+        else:
+            short_dur_min = config.DEFAULT_SHORT_DURATION_MIN
+        p["short_duration_min"] = short_dur_min
+        p["short_duration_s"] = short_dur_min * 60.0
+        temp_tag = config.format_temp_tag(p["target_temp"]) if use_chamber else "AMB"
         base_name = f"{p['sample_id']}_DRYRUN_{temp_tag}_{ts_file}" if is_dry else f"{p['sample_id']}_{temp_tag}_{ts_file}"
         recovery_csv_path = os.path.join(log_dir, f"{base_name}_recovery.csv")
         xlsx_path = os.path.join(log_dir, f"{base_name}.xlsx")
@@ -174,6 +177,7 @@ class AutomationEngine:
             self.hw = SimulatedHardware(shunt_ratio=p["shunt_ratio"])
 
         verdict = "ABORTED"
+        instrument_idns = {}
         t0 = time.monotonic()
         start_time_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         extra_headers = [
@@ -223,10 +227,15 @@ class AutomationEngine:
             # 1. CONNECT & INITIAL SAFETY CHECK
             self._status("STEP 1/5: CONNECTING TO EQUIPMENT...", "#fff3bf", "#d9480f")
             conn_msg = self.hw.connect(p, use_chamber=use_chamber, use_scope=p["use_scope"], use_inj_psu=is_dry)
+            instrument_idns = self.hw.get_instrument_idns() if hasattr(self.hw, "get_instrument_idns") else {}
             self._log(conn_msg)
             if admin_bypass:
                 self._log("[ADMIN BYPASS] Running test with pre-check bypass enabled (safety shutdown remains active).")
             self._log(f"Excel Output Target: {xlsx_path}")
+            self._log(
+                f"Configured Short-Circuit Duration: {p['short_duration_min']:g} min "
+                f"({p['short_duration_s']:.1f}s)"
+            )
             self._safe_mosfet_off("STARTUP SAFETY CHECK")
             if is_dry:
                 self._safe_injection_off("DRY-RUN STARTUP SAFETY CHECK")
@@ -408,11 +417,24 @@ class AutomationEngine:
                     if saved_scope_files:
                         scope_file_str = ", ".join(saved_scope_files)
                         scope_file_path = "\n".join(saved_scope_paths)
+                if use_chamber and bool(
+                    self.get_param("return_chamber_ambient", p.get("return_chamber_ambient", False))
+                ):
+                    try:
+                        self._log("Returning chamber to ambient (23.0°C)...")
+                        self.hw.set_chamber_temp(23.0)
+                    except Exception as amb_exc:
+                        logger.warning("Post-test return chamber to 23.0°C failed: %s", amb_exc)
+                        self._log(f"WARNING: Could not return chamber to ambient (23.0°C): {amb_exc}")
                 self.hw.close()
 
             end_time_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             summary_meta = {
                 "sample_id": p["sample_id"],
+                "operator": p.get("operator", "") or "N/A",
+                "cell_model": p.get("cell_model", "") or "N/A",
+                "remarks": p.get("remarks", "") or "N/A",
+                "instrument_idns": instrument_idns,
                 "start_time": start_time_str,
                 "end_time": end_time_str,
                 "mode": p["mode"],
@@ -422,6 +444,8 @@ class AutomationEngine:
                 "psu_channel": int(p.get("psu_channel") or config.DEFAULT_PSU_CHANNEL),
                 "mosfet_v": self.get_param("mosfet_v", p["mosfet_v"]),
                 "shunt_ratio": self.get_param("shunt_ratio", p["shunt_ratio"]),
+                "short_duration_min": self.get_param("short_duration_min", p["short_duration_min"]),
+                "short_duration_s": self.get_param("short_duration_s", p["short_duration_s"]),
                 "initial_ocv": initial_ocv,
                 "peak_current_a": round(peak_current_a, 2),
                 "max_temp_c": round(max_temp_c, 2) if max_temp_c > -900 else None,
@@ -463,13 +487,13 @@ class AutomationEngine:
 
     def _run_ramping(self, p, t0, ref_temp, writer, f_csv, record_row):
         """Step 2: Ramp chamber PDL-3J toward target temperature with pause & live-update support."""
-        last_chamber_setpoint = float(self.get_param("target_temp", p["target_temp"]))
+        last_chamber_setpoint = config.validate_test_temp(self.get_param("target_temp", p["target_temp"]))
         tol = 5.0 if abs(last_chamber_setpoint - 23.0) < 1.0 else 2.0
         self.hw.set_chamber_temp(last_chamber_setpoint)
         self._log(f"Chamber PDL-3J set to {last_chamber_setpoint} °C (Tolerance ±{tol}°C).")
 
         while not self.stop_event.is_set():
-            cur_target = float(self.get_param("target_temp", last_chamber_setpoint))
+            cur_target = config.validate_test_temp(self.get_param("target_temp", last_chamber_setpoint))
             if self.pause_event is not None and self.pause_event.is_set():
                 self._status(f"STEP 2/5: RAMPING PAUSED (Target: {cur_target}°C)", "#fff3bf", "#d9480f")
                 self.stop_event.wait(timeout=0.25)
@@ -483,7 +507,26 @@ class AutomationEngine:
                 self._log(f"Chamber PDL-3J target updated to {cur_target} °C (Tolerance ±{tol}°C).")
 
             loop_start = time.monotonic()
-            tc, ta, vc, smv, ia, extras = self.hw.read_gp10_data(p["fast_forward"])
+            try:
+                tc, ta, vc, smv, ia, extras = self.hw.read_gp10_data(p["fast_forward"])
+                comm_err_streak = 0
+            except Exception as read_exc:
+                comm_err_streak += 1
+                self._log(
+                    f"WARNING: Datalogger read failure ({comm_err_streak}/{config.MAX_CONSECUTIVE_COMM_ERRORS}): "
+                    f"{read_exc}"
+                )
+                if comm_err_streak >= config.MAX_CONSECUTIVE_COMM_ERRORS:
+                    self._safe_mosfet_off("COMM-LOSS WATCHDOG")
+                    mosfet_active = False
+                    verdict = f"ABORTED (CRITICAL: Datalogger Comm-Loss x{comm_err_streak})"
+                    self._log(
+                        f"CRITICAL SAFETY ABORT (COMM-LOSS WATCHDOG): Datalogger failed {comm_err_streak} "
+                        f"consecutive reads ({read_exc}). MOSFET PSU forced OFF immediately."
+                    )
+                    break
+                self.stop_event.wait(timeout=0.05 if p["fast_forward"] else 0.5)
+                continue
             if math.isnan(tc) or math.isnan(ta) or math.isnan(vc) or math.isnan(ia):
                 raise RuntimeError(
                     f"Invalid NaN sensor reading during RAMPING (Ta={ta}, Tc={tc}, Vc={vc}, I={ia})"
@@ -524,7 +567,7 @@ class AutomationEngine:
                 self.stop_event.wait(timeout=0.25)
                 continue
 
-            cur_target = float(self.get_param("target_temp", last_chamber_setpoint))
+            cur_target = config.validate_test_temp(self.get_param("target_temp", last_chamber_setpoint))
             if abs(cur_target - last_chamber_setpoint) > 1e-6:
                 self.hw.set_chamber_temp(cur_target)
                 last_chamber_setpoint = cur_target
@@ -532,7 +575,26 @@ class AutomationEngine:
                 self._log(f"Chamber PDL-3J target updated during SOAKING to {cur_target} °C.")
 
             loop_start = time.monotonic()
-            tc, ta, vc, smv, ia, extras = self.hw.read_gp10_data(p["fast_forward"])
+            try:
+                tc, ta, vc, smv, ia, extras = self.hw.read_gp10_data(p["fast_forward"])
+                comm_err_streak = 0
+            except Exception as read_exc:
+                comm_err_streak += 1
+                self._log(
+                    f"WARNING: Datalogger read failure ({comm_err_streak}/{config.MAX_CONSECUTIVE_COMM_ERRORS}): "
+                    f"{read_exc}"
+                )
+                if comm_err_streak >= config.MAX_CONSECUTIVE_COMM_ERRORS:
+                    self._safe_mosfet_off("COMM-LOSS WATCHDOG")
+                    mosfet_active = False
+                    verdict = f"ABORTED (CRITICAL: Datalogger Comm-Loss x{comm_err_streak})"
+                    self._log(
+                        f"CRITICAL SAFETY ABORT (COMM-LOSS WATCHDOG): Datalogger failed {comm_err_streak} "
+                        f"consecutive reads ({read_exc}). MOSFET PSU forced OFF immediately."
+                    )
+                    break
+                self.stop_event.wait(timeout=0.05 if p["fast_forward"] else 0.5)
+                continue
             if math.isnan(tc) or math.isnan(ta) or math.isnan(vc) or math.isnan(ia):
                 raise RuntimeError(
                     f"Invalid NaN sensor reading during SOAKING (Ta={ta}, Tc={tc}, Vc={vc}, I={ia})"
@@ -640,14 +702,17 @@ class AutomationEngine:
             if self.stop_event.is_set():
                 self._soak_timer(0.0, 0.0, "RESET")
                 raise InterruptedError("Test stopped by user during Pre-Short Delay.")
-            self._soak_timer(0.0, pre_short_s, "SHORT_ACTIVE")
+            next_short_s = max(
+                1.0,
+                float(self.get_param("short_duration_s", p.get("short_duration_s", config.DEFAULT_SHORT_DURATION_S))),
+            )
+            self._soak_timer(next_short_s, next_short_s, "SHORT_ACTIVE")
 
     def _run_short_circuit(self, p, t0, ref_temp, sc_short, safety_extra_tcs, writer, f_csv, record_row):
         """Step 5: Fire MOSFET, log continuously, enforce >130°C cut-off & debounced PASS/Timeout."""
         cur_mv = float(self.get_param("mosfet_v", p["mosfet_v"]))
         self._log(f"MOSFET ON: Setting PSU to {cur_mv}V, current limit {config.MOSFET_CURRENT_LIMIT}A.")
         mosfet_active = bool(self.hw.set_mosfet_psu(cur_mv, config.MOSFET_CURRENT_LIMIT, turn_on=True))
-        _play_mosfet_on_beep()
 
         short_t0 = time.monotonic()
         last_beep_t = short_t0
@@ -664,6 +729,10 @@ class AutomationEngine:
         scope_vmin = None
         scope_ipeak = None
         verdict = "ABORTED"
+        comm_err_streak = 0
+        short_peak_a = 0.0
+        early_drop_detected = False
+        is_dry_run = bool(p.get("hardware_dry_run", False)) or config.is_hardware_dry_run_mode(p.get("mode", ""))
 
         while not self.stop_event.is_set():
             if self.pause_event is not None and self.pause_event.is_set():
@@ -673,6 +742,8 @@ class AutomationEngine:
                     self._log("SHORT CIRCUIT PAUSED: MOSFET PSU turned OFF safely.")
                     was_paused_in_short = True
                 self._status("STEP 5/5: SHORT CIRCUIT PAUSED (MOSFET OFF)", "#fff3bf", "#d9480f")
+                cur_dur_p = sim_short_dur if p["fast_forward"] else (time.monotonic() - short_t0)
+                self._soak_timer(max(0.0, target_short_s - cur_dur_p), target_short_s, "SHORT_PAUSED")
                 t_p = time.monotonic()
                 self.stop_event.wait(timeout=0.25)
                 short_t0 += (time.monotonic() - t_p)
@@ -680,13 +751,31 @@ class AutomationEngine:
             elif was_paused_in_short:
                 cur_mv = float(self.get_param("mosfet_v", p["mosfet_v"]))
                 mosfet_active = bool(self.hw.set_mosfet_psu(cur_mv, config.MOSFET_CURRENT_LIMIT, turn_on=True))
-                _play_mosfet_on_beep()
                 last_beep_t = time.monotonic()
                 self._log(f"SHORT CIRCUIT RESUMED: MOSFET PSU turned ON ({cur_mv}V).")
                 was_paused_in_short = False
 
             loop_start = time.monotonic()
-            tc, ta, vc, smv, ia, extras = self.hw.read_gp10_data(p["fast_forward"])
+            try:
+                tc, ta, vc, smv, ia, extras = self.hw.read_gp10_data(p["fast_forward"])
+                comm_err_streak = 0
+            except Exception as read_exc:
+                comm_err_streak += 1
+                self._log(
+                    f"WARNING: Datalogger read failure ({comm_err_streak}/{config.MAX_CONSECUTIVE_COMM_ERRORS}): "
+                    f"{read_exc}"
+                )
+                if comm_err_streak >= config.MAX_CONSECUTIVE_COMM_ERRORS:
+                    self._safe_mosfet_off("COMM-LOSS WATCHDOG")
+                    mosfet_active = False
+                    verdict = f"ABORTED (CRITICAL: Datalogger Comm-Loss x{comm_err_streak})"
+                    self._log(
+                        f"CRITICAL SAFETY ABORT (COMM-LOSS WATCHDOG): Datalogger failed {comm_err_streak} "
+                        f"consecutive reads ({read_exc}). MOSFET PSU forced OFF immediately."
+                    )
+                    break
+                self.stop_event.wait(timeout=0.05 if p["fast_forward"] else 0.5)
+                continue
             if math.isnan(tc) or math.isnan(vc) or math.isnan(ia):
                 verdict = "ERROR: Invalid NaN sensor reading detected (Check Datalogger / Thermocouple)"
                 self._log(f"CRITICAL SENSOR FAULT: {verdict} (Tc={tc}, Vc={vc}, I={ia})")
@@ -700,6 +789,32 @@ class AutomationEngine:
                 el = round(time.monotonic() - t0, 1)
 
             record_row(writer, f_csv, "SHORT_CIRCUIT", el, ta, tc, vc, smv, ia, extras)
+            self._soak_timer(max(0.0, target_short_s - short_dur), target_short_s, "SHORT_ACTIVE")
+
+            if ia > short_peak_a:
+                short_peak_a = ia
+            if (
+                not is_dry_run
+                and not early_drop_detected
+                and 0.0 < short_dur < config.EARLY_CURRENT_DROP_WINDOW_S
+            ):
+                if (
+                    ia < config.EARLY_CURRENT_DROP_MIN_A
+                    or (
+                        short_peak_a >= config.EARLY_CURRENT_DROP_MIN_A
+                        and ia <= short_peak_a * config.EARLY_CURRENT_DROP_RATIO
+                    )
+                ):
+                    early_drop_detected = True
+                    self._log(
+                        f"FAIL CRITERION TRIGGERED: Sudden current drop detected at {short_dur:.2f}s "
+                        f"(I={ia:.2f}A, Peak={short_peak_a:.2f}A) < {config.EARLY_CURRENT_DROP_WINDOW_S:.1f}s."
+                    )
+                    if config.ABORT_ON_EARLY_CURRENT_DROP:
+                        self._safe_mosfet_off("EARLY CURRENT DROP < 3s")
+                        mosfet_active = False
+                        verdict = "FAIL (SUDDEN CURRENT DROP < 3s)"
+                        break
 
             if p["use_scope"] and not scope_read_done and short_dur >= 2.0:
                 vmin_sc, ipeak_sc = self.hw.read_scope_peak()
@@ -757,6 +872,8 @@ class AutomationEngine:
             if short_dur >= target_short_s:
                 if overheat_detected:
                     verdict = f"FAIL (Overheat > {config.MAX_SAFE_TEMP_C:.0f}°C)"
+                elif early_drop_detected:
+                    verdict = "FAIL (SUDDEN CURRENT DROP < 3s)"
                 elif vc < config.STOP_VOLTAGE_V and tc <= temp_limit_end:
                     verdict = f"PASS ({int(round(target_short_s))}s COMPLETE — VOLTAGE < 0.1V & TEMP STABILIZED)"
                 else:
@@ -767,7 +884,7 @@ class AutomationEngine:
                 )
                 break
 
-            if mosfet_active and not self.stop_event.is_set():
+            if mosfet_active and not self.stop_event.is_set() and not p.get("hardware_dry_run", False):
                 now_beep = time.monotonic()
                 if (now_beep - last_beep_t) >= max(1.0, float(config.PSU_BEEP_INTERVAL_S)):
                     self.hw.beep()
@@ -782,6 +899,7 @@ class AutomationEngine:
 
         if self.stop_event.is_set():
             verdict = "STOPPED MANUALLY (EMERGENCY STOP)"
+        self._soak_timer(0.0, 0.0, "RESET")
 
         return verdict, scope_vmin, scope_ipeak
 
@@ -809,74 +927,138 @@ class AutomationEngine:
             thin_side = Side(style="thin", color="CCCCCC")
             cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
+            left_wrap = Alignment(horizontal="left", vertical="center", wrap_text=True)
+            sec_fill = PatternFill(start_color="E7F1FF", end_color="E7F1FF", fill_type="solid")
+            sec_font = Font(name="Calibri", size=10, bold=True, color="1B365D")
+            alt_fill = PatternFill(start_color="F8F9FA", end_color="F8F9FA", fill_type="solid")
+            white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+            thin_grey = Side(style="thin", color="D0D7DE")
+            sum_border = Border(left=thin_grey, right=thin_grey, top=thin_grey, bottom=thin_grey)
+
             ws_sum.merge_cells("A1:B1")
             ws_sum["A1"] = "3mOhm Cell Short Circuit Test Report"
             ws_sum["A1"].font = title_font
             ws_sum["A1"].fill = title_fill
             ws_sum["A1"].alignment = Alignment(horizontal="left", vertical="center")
-            ws_sum.row_dimensions[1].height = 26
+            ws_sum.row_dimensions[1].height = 28
 
             ws_sum["A3"] = "Parameter"
             ws_sum["B3"] = "Value"
+            ws_sum.row_dimensions[3].height = 22
             for col_l in ("A", "B"):
                 ws_sum[f"{col_l}3"].font = hdr_font
                 ws_sum[f"{col_l}3"].fill = hdr_fill
-                ws_sum[f"{col_l}3"].border = cell_border
+                ws_sum[f"{col_l}3"].alignment = left_wrap
+                ws_sum[f"{col_l}3"].border = sum_border
 
-            summary_rows = [
-                ("Sample ID", meta["sample_id"]),
-                ("Start Time", meta["start_time"]),
-                ("End Time", meta["end_time"]),
-                ("Operation Mode", meta["mode"]),
-                (meta["ref_temp_label"], meta["ref_temp"]),
-                ("MOSFET PSU Model", f"{meta.get('psu_profile', config.DEFAULT_PSU_PROFILE)} (Ch {meta.get('psu_channel', 1)})"),
-                ("MOSFET Control Voltage (V)", meta["mosfet_v"]),
-                ("Shunt Ratio (A/mV)", meta["shunt_ratio"]),
-                ("Initial Cell OCV (V)", meta["initial_ocv"] if meta["initial_ocv"] is not None else "N/A"),
-                ("Peak Short Current (A)", meta["peak_current_a"]),
-                (
-                    f"Max Sensor Temp (°C) [{meta['max_temp_sensor']}]",
-                    meta["max_temp_c"] if meta["max_temp_c"] is not None else "N/A",
-                ),
-                ("Final Cell Voltage (V)", meta["final_volt_v"] if meta["final_volt_v"] is not None else "N/A"),
+            idns = meta.get("instrument_idns") or {}
+            summary_sections = [
+                ("1. Sample & Test Information", [
+                    ("Sample ID", meta["sample_id"], None),
+                    ("Operator", meta.get("operator", "N/A"), None),
+                    ("Battery/Cell Model", meta.get("cell_model", "N/A"), None),
+                    ("Remarks", meta.get("remarks", "N/A"), None),
+                    ("Start Time", meta["start_time"], None),
+                    ("End Time", meta["end_time"], None),
+                    ("Operation Mode", meta["mode"], None),
+                ]),
+                ("2. Test Configuration", [
+                    (meta["ref_temp_label"], meta["ref_temp"], "0.0"),
+                    ("MOSFET PSU Model", f"{meta.get('psu_profile', config.DEFAULT_PSU_PROFILE)} (Ch {meta.get('psu_channel', 1)})", None),
+                    ("MOSFET Control Voltage (V)", meta["mosfet_v"], "0.0"),
+                    ("Shunt Ratio (A/mV)", meta["shunt_ratio"], "0.0"),
+                    (
+                        "Short-Circuit Duration (min)",
+                        f"{meta.get('short_duration_min', config.DEFAULT_SHORT_DURATION_MIN):g} "
+                        f"({meta.get('short_duration_s', config.DEFAULT_SHORT_DURATION_S):.0f}s)",
+                        None,
+                    ),
+                ]),
+                ("3. Measurement Results", [
+                    ("Initial Cell OCV (V)", meta["initial_ocv"] if meta["initial_ocv"] is not None else "N/A", "0.0000"),
+                    ("Peak Short Current (A)", meta["peak_current_a"], "0.00"),
+                    (
+                        f"Max Sensor Temp (°C) [{meta['max_temp_sensor']}]",
+                        meta["max_temp_c"] if meta["max_temp_c"] is not None else "N/A",
+                        "0.00",
+                    ),
+                    ("Final Cell Voltage (V)", meta["final_volt_v"] if meta["final_volt_v"] is not None else "N/A", "0.0000"),
+                ]),
+                ("4. Oscilloscope Capture", [
+                    ("Scope Triggered", meta.get("scope_triggered", "N/A") if meta["use_scope"] else "N/A", None),
+                    (
+                        "Scope Peak Current (A)",
+                        meta["scope_ipeak"] if (meta["use_scope"] and meta["scope_ipeak"] is not None) else "N/A",
+                        "0.00",
+                    ),
+                    (
+                        "Scope Min Voltage (V)",
+                        meta["scope_vmin"] if (meta["use_scope"] and meta["scope_vmin"] is not None) else "N/A",
+                        "0.0000",
+                    ),
+                    ("Scope Clipping Warning", meta.get("scope_clipped", "N/A") if meta["use_scope"] else "N/A", None),
+                    ("Oscilloscope File", meta.get("scope_file", "None (Not Triggered / Disabled)"), None),
+                    ("Oscilloscope PNG Path", meta.get("scope_png_path", "None (Not Captured / Disabled)"), None),
+                    ("Oscilloscope CSV Path", meta.get("scope_csv_path", "None (Not Captured / Disabled)"), None),
+                ]),
+                ("5. Instrument Traceability (*IDN?)", [
+                    ("PSU *IDN?", idns.get("psu", "N/A"), None),
+                    ("Datalogger *IDN?", idns.get("datalogger", "N/A"), None),
+                    ("Oscilloscope *IDN?", idns.get("oscilloscope", "N/A"), None),
+                    ("Chamber *IDN?", idns.get("chamber", "N/A"), None),
+                ]),
+                ("6. Audit & Verdict", [
+                    ("Admin Pre-Check Bypass", meta.get("admin_bypass", "NO"), None),
+                    ("Mid-Test Parameter Changes", meta.get("audit_notes", "None"), None),
+                    ("Final Verdict", meta["verdict"], None),
+                ]),
             ]
-            summary_rows.extend([
-                ("Scope Triggered", meta.get("scope_triggered", "N/A") if meta["use_scope"] else "N/A"),
-                (
-                    "Scope Peak Current (A)",
-                    meta["scope_ipeak"] if (meta["use_scope"] and meta["scope_ipeak"] is not None) else "N/A",
-                ),
-                (
-                    "Scope Min Voltage (V)",
-                    meta["scope_vmin"] if (meta["use_scope"] and meta["scope_vmin"] is not None) else "N/A",
-                ),
-                ("Scope Clipping Warning", meta.get("scope_clipped", "N/A") if meta["use_scope"] else "N/A"),
-                ("Oscilloscope File", meta.get("scope_file", "None (Not Triggered / Disabled)")),
-                ("Oscilloscope PNG Path", meta.get("scope_png_path", "None (Not Captured / Disabled)")),
-                ("Oscilloscope CSV Path", meta.get("scope_csv_path", "None (Not Captured / Disabled)")),
-            ])
-            summary_rows.append(("Admin Pre-Check Bypass", meta.get("admin_bypass", "NO")))
-            summary_rows.append(("Mid-Test Parameter Changes", meta.get("audit_notes", "None")))
-            summary_rows.append(("Final Verdict", meta["verdict"]))
 
-            for idx, (k, v) in enumerate(summary_rows, start=4):
-                c_k = ws_sum.cell(row=idx, column=1, value=k)
-                c_v = ws_sum.cell(row=idx, column=2, value=v)
-                c_k.font = key_font
-                c_v.font = val_font
-                c_k.border = cell_border
-                c_v.border = cell_border
-                if k == "Final Verdict":
-                    is_pass = "PASS" in str(v).upper()
-                    c_v.font = Font(name="Calibri", size=10, bold=True, color="2B8A3E" if is_pass else "C92A2A")
-                    c_v.fill = PatternFill(
-                        start_color="D3F9D8" if is_pass else "FFE3E3",
-                        end_color="D3F9D8" if is_pass else "FFE3E3",
-                        fill_type="solid",
-                    )
+            row_idx = 4
+            for sec_title, rows in summary_sections:
+                ws_sum.merge_cells(start_row=row_idx, start_column=1, end_row=row_idx, end_column=2)
+                c_sec = ws_sum.cell(row=row_idx, column=1, value=sec_title)
+                c_sec.font = sec_font
+                c_sec.fill = sec_fill
+                c_sec.alignment = left_wrap
+                c_sec.border = sum_border
+                ws_sum.cell(row=row_idx, column=2).border = sum_border
+                ws_sum.cell(row=row_idx, column=2).fill = sec_fill
+                ws_sum.row_dimensions[row_idx].height = 22
+                row_idx += 1
+
+                for r_i, (k, v, num_fmt) in enumerate(rows):
+                    c_k = ws_sum.cell(row=row_idx, column=1, value=k)
+                    c_v = ws_sum.cell(row=row_idx, column=2, value=v)
+                    row_fill = alt_fill if (r_i % 2 == 1) else white_fill
+                    c_k.font = key_font
+                    c_v.font = val_font
+                    c_k.fill = row_fill
+                    c_v.fill = row_fill
+                    c_k.alignment = left_wrap
+                    c_v.alignment = left_wrap
+                    c_k.border = sum_border
+                    c_v.border = sum_border
+                    if num_fmt and isinstance(v, (int, float)) and not isinstance(v, bool):
+                        c_v.number_format = num_fmt
+                    if k == "Final Verdict":
+                        is_pass = "PASS" in str(v).upper()
+                        c_v.font = Font(name="Calibri", size=10, bold=True, color="2B8A3E" if is_pass else "C92A2A")
+                        c_v.fill = PatternFill(
+                            start_color="D3F9D8" if is_pass else "FFE3E3",
+                            end_color="D3F9D8" if is_pass else "FFE3E3",
+                            fill_type="solid",
+                        )
+                    v_str = str(v) if v is not None else ""
+                    est_lines = max(1, sum(max(1, math.ceil(len(part) / 66)) for part in v_str.split("\n")))
+                    ws_sum.row_dimensions[row_idx].height = max(20, est_lines * 15 + 6)
+                    row_idx += 1
 
             ws_sum.column_dimensions["A"].width = 36
-            ws_sum.column_dimensions["B"].width = 64
+            ws_sum.column_dimensions["B"].width = 72
+            ws_sum.sheet_properties.pageSetUpPr.fitToPage = True
+            ws_sum.page_setup.fitToWidth = 1
+            ws_sum.page_setup.fitToHeight = 0
 
             # --- SHEET 2: RAW_DATA ---
             ws_raw = wb.create_sheet(title="Raw_Data")
@@ -1002,6 +1184,7 @@ class AutomationEngine:
         ]
 
         verdict = "ABORTED"
+        instrument_idns = {}
         t0 = time.monotonic()
         start_time_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         rows_buffer = []
@@ -1049,7 +1232,6 @@ class AutomationEngine:
             self._status("RES CHECK 2/4: CLOSING MOSFET SSR (ZERO-ARCING)...", "#d0ebff", "#1864ab")
             self._log(f"MOSFET ON: Setting MOSFET PSU to {mosfet_v}V, {config.MOSFET_CURRENT_LIMIT}A (waiting 0.4s)...")
             self.hw.set_mosfet_psu(mosfet_v, config.MOSFET_CURRENT_LIMIT, turn_on=True)
-            _play_mosfet_on_beep()
             self.stop_event.wait(timeout=0.4)
             if self.stop_event.is_set():
                 raise InterruptedError("Resistance verification stopped after MOSFET ON.")
@@ -1070,6 +1252,7 @@ class AutomationEngine:
                     f"RES CHECK 3/4: WARMING UP CIRCUIT ({rem_w:.1f}s remaining)...",
                     "#e5dbff", "#5f3dc4",
                 )
+                self._soak_timer(rem_w, eff_warmup_s, "RES_WARMUP")
                 self.stop_event.wait(timeout=min(0.2, rem_w))
             if self.stop_event.is_set():
                 raise InterruptedError("Resistance verification stopped during warmup.")
@@ -1085,6 +1268,7 @@ class AutomationEngine:
 
                 sample_idx = 0
                 low_curr_streak = 0
+                comm_err_streak = 0
                 was_paused = False
                 measure_t0 = time.monotonic()
 
@@ -1097,6 +1281,8 @@ class AutomationEngine:
                             self._log("RESISTANCE CHECK PAUSED: Injection PSU OFF -> MOSFET PSU OFF safely.")
                             was_paused = True
                         self._status("RES CHECK PAUSED (BOTH PSUs OFF)", "#fff3bf", "#d9480f")
+                        rem_m_p = max(0.0, eff_duration_s - (time.monotonic() - measure_t0))
+                        self._soak_timer(rem_m_p, eff_duration_s, "RES_PAUSED")
                         t_p = time.monotonic()
                         self.stop_event.wait(timeout=0.25)
                         measure_t0 += (time.monotonic() - t_p)
@@ -1107,7 +1293,6 @@ class AutomationEngine:
                         inj_v = float(self.get_param("inj_volt_limit", inj_v))
                         inj_a = float(self.get_param("inj_current_a", inj_a))
                         self.hw.set_mosfet_psu(mosfet_v, config.MOSFET_CURRENT_LIMIT, turn_on=True)
-                        _play_mosfet_on_beep()
                         self.stop_event.wait(timeout=0.4)
                         if self.stop_event.is_set():
                             break
@@ -1120,7 +1305,28 @@ class AutomationEngine:
                         continue
 
                     loop_start = time.monotonic()
-                    tc, ta, vc, smv, ia, extras = self.hw.read_gp10_data(fast_forward=False, elec_only=True)
+                    self._soak_timer(max(0.0, eff_duration_s - (loop_start - measure_t0)), eff_duration_s, "RES_MEASURE")
+                    try:
+                        tc, ta, vc, smv, ia, extras = self.hw.read_gp10_data(fast_forward=False, elec_only=True)
+                        comm_err_streak = 0
+                    except Exception as read_exc:
+                        comm_err_streak += 1
+                        self._log(
+                            f"WARNING: Datalogger read failure during Resistance Check "
+                            f"({comm_err_streak}/{config.MAX_CONSECUTIVE_COMM_ERRORS}): {read_exc}"
+                        )
+                        if comm_err_streak >= config.MAX_CONSECUTIVE_COMM_ERRORS:
+                            self._safe_injection_off("COMM-LOSS WATCHDOG")
+                            self.stop_event.wait(timeout=0.2)
+                            self._safe_mosfet_off("COMM-LOSS WATCHDOG")
+                            verdict = f"ABORTED (CRITICAL: Datalogger Comm-Loss x{comm_err_streak})"
+                            self._log(
+                                f"CRITICAL SAFETY ABORT (COMM-LOSS WATCHDOG): Datalogger failed {comm_err_streak} "
+                                f"consecutive reads ({read_exc}). Injection & MOSFET PSUs forced OFF immediately."
+                            )
+                            break
+                        self.stop_event.wait(timeout=0.5)
+                        continue
                     el = round(max(0.0, loop_start - measure_t0), 1)
                     amb_valid = (ta is not None and not math.isnan(ta) and abs(ta) <= 500.0)
                     amb_cell = round(ta, 1) if amb_valid else "N/A"
@@ -1199,6 +1405,7 @@ class AutomationEngine:
             verdict = f"ERROR: {e}"
             self._log(f"ERROR: {e}")
         finally:
+            self._soak_timer(0.0, 0.0, "RESET")
             # SAFE ZERO-ARCING SHUTDOWN: Injection PSU OFF FIRST -> 0.2s -> MOSFET PSU OFF SECOND
             if self.hw:
                 self._safe_injection_off("RESISTANCE CHECK SHUTDOWN")

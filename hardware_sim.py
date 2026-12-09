@@ -4,10 +4,17 @@
 # =====================================================================
 import csv
 import os
+import sys
+import threading
 import time
 import math
 import random
 import config
+
+try:
+    import winsound
+except Exception:
+    winsound = None
 
 
 class SimulatedHardware:
@@ -16,6 +23,8 @@ class SimulatedHardware:
         self.chamber_temp = 24.0
         self.target_temp = 23.0
         self.chamber_running = False
+        self.use_chamber = True
+        self.use_scope = False
 
         self.cell_temp = 24.0
         self.cell_ocv = 4.20
@@ -24,6 +33,8 @@ class SimulatedHardware:
 
         self.mosfet_on = False
         self.mosfet_v_applied = 0.0
+        self.audible_beep = True
+        self._silent_in_tests = True
         self.inj_psu_on = False
         self.inj_current_a = 0.0
         self.inj_volt_limit = 0.0
@@ -50,6 +61,8 @@ class SimulatedHardware:
                 self._extra_sim_state[lbl] = self.chamber_temp if ch_cfg["mode"] == "TC" else 3.30
 
     def connect(self, cfg, use_chamber=True, use_scope=False, use_inj_psu=False):
+        self.use_chamber = bool(use_chamber)
+        self.use_scope = bool(use_scope)
         time.sleep(0.3)
         if cfg:
             self.psu_profile = cfg.get("psu_profile") or config.DEFAULT_PSU_PROFILE
@@ -70,16 +83,28 @@ class SimulatedHardware:
         summary = ", ".join(f"{c['label']}(CH{c['ch']}:{c['mode']}-{c['range']})" for c in self.core_channels)
         return f"DATALOGGER (SIM - {self.datalogger_profile}) CONFIGURED -> 4 Primary + {len(en_extra)} Extra [{summary}]"
 
+    def get_instrument_idns(self):
+        return {
+            "psu": "Simulated MOSFET PSU",
+            "datalogger": "Simulated Datalogger",
+            "oscilloscope": "Simulated Oscilloscope" if self.use_scope else "N/A",
+            "chamber": "Simulated Chamber PDL-3J" if self.use_chamber else "N/A",
+        }
+
     def set_chamber_temp(self, target_c):
-        self.target_temp = float(target_c)
+        self.target_temp = config.validate_test_temp(target_c)
         self.chamber_running = True
 
     def stop_chamber(self):
         self.chamber_running = False
+        self.use_chamber = True
+        self.use_scope = False
 
     def connect_chamber_only(self, chamber_addr):
         """Connect ONLY to the simulated ESPEC chamber (no PSU, datalogger, or scope)."""
         self.chamber_running = False
+        self.use_chamber = True
+        self.use_scope = False
         return {
             "id_cmd": "SIM",
             "id_resp": f"ESPEC PDL-3J Simulator @ {chamber_addr}",
@@ -108,13 +133,34 @@ class SimulatedHardware:
     def verify_psu_off(self, retries=3):
         self.mosfet_on = False
         self.mosfet_v_applied = 0.0
+        self.audible_beep = True
+        self._silent_in_tests = True
         return True
 
     def set_mosfet(self, state: bool, volt: float = config.MOSFET_DEFAULT_VOLT, curr: float = config.MOSFET_CURRENT_LIMIT, retries: int = 3):
         return self.set_mosfet_psu(volt, curr, turn_on=bool(state), retries=retries)
 
     def beep(self):
-        """No-op simulated PSU beep (safe/non-blocking in simulation & headless tests)."""
+        """Trigger a short, non-blocking Windows PC speaker beep in Simulation Mode."""
+        if not self.audible_beep or winsound is None:
+            return None
+        if self._silent_in_tests and (
+            "unittest" in sys.modules
+            or os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("UNITTEST_RUNNING")
+        ):
+            return None
+
+        def _play_tone():
+            try:
+                winsound.Beep(1200, 150)
+            except Exception:
+                try:
+                    winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_play_tone, daemon=True).start()
         return None
 
     def set_mosfet_psu(self, voltage, current_limit, turn_on, retries=3):
@@ -124,6 +170,7 @@ class SimulatedHardware:
                 self.short_start_time = time.time()
             self.mosfet_on = True
             self.mosfet_v_applied = float(voltage)
+            self.beep()
             return True
         return self.verify_psu_off(retries=retries)
 
@@ -342,6 +389,8 @@ class SimulatedHardware:
         self.verify_injection_psu_off()
         self.verify_psu_off()
         self.chamber_running = False
+        self.use_chamber = True
+        self.use_scope = False
 
     def verify_equipment(self, cfg, use_chamber=True, use_scope=False, check_inj_psu=False):
         """Simulated non-destructive equipment health & sensor self-test."""
@@ -349,6 +398,8 @@ class SimulatedHardware:
         self.verify_injection_psu_off()
         self.verify_psu_off()
         self.chamber_running = False
+        self.use_chamber = True
+        self.use_scope = False
 
         if cfg:
             self.psu_profile = cfg.get("psu_profile") or config.DEFAULT_PSU_PROFILE

@@ -57,15 +57,15 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
   - `DEFAULT_INJ_CURRENT_A = 10.0` (`1.0`–`50.0`), `DEFAULT_INJ_VOLT_LIMIT_V = 2.0` (`0.5`–`5.0`), `MAX_LOOP_RESISTANCE_MOHM = 3.0`, `MIN_DETECTED_INJ_CURRENT_A = 1.0`, `VERIFY_RES_SAMPLES = 10`
   - `PSU_PROFILES`, `DEFAULT_PSU_PROFILE`, `DEFAULT_PSU_CHANNEL = 1` (supports Standard SCPI Single, Dual SCPI `E3647A`/`E3648A`, HP Legacy Single `6032A`/`6033A`, and HP Legacy Multi-Ch `6621A`/`6624A`)
   - `DEFAULT_SCOPE_GPIB = "GPIB0::7::INSTR"` (Keysight MSO6104A, optional)
-  - `DATALOGGER_PROFILES` & `DEFAULT_DATALOGGER_PROFILE = "Yokogawa GP10 / GP20 (SMARTDAC+)"` (with `short_name` and `get_datalogger_short_name()`; supports Yokogawa GP10/GP20 `34318` 4-digit, Yokogawa DX/FX1000 `34318` 3-digit, and Graphtec GL820/GL840 `8023` `CHn`)
+  - `DATALOGGER_PROFILES` & `DEFAULT_DATALOGGER_PROFILE = "Yokogawa GP10 / GP20 (SMARTDAC+)"` (with `short_name` and `get_datalogger_short_name()`; supports Yokogawa GP10/GP20 `34318` 4-digit and Yokogawa DX/FX1000 `34318` 3-digit)
   - `SCOPE_PROFILES` & `DEFAULT_SCOPE_PROFILE` (with `short_name` and `get_scope_short_name()` for dynamic GUI/popup/log labels)
   - `GP10_CH_CHAMBER_TEMP = "0001"` (Channel 1), `GP10_CH_CELL_TEMP = "0002"` (Channel 2), `GP10_CH_CELL_VOLT = "0003"` (Channel 3), `GP10_CH_SHUNT_MV = "0004"` (Channel 4)
   - `GP10_MODES = ["TC", "VOLT"]`, `GP10_TC_TYPES = ["J", "K", "T", "E", "N"]`, `DEFAULT_TC_TYPE = "J"`, `GP10_VOLT_RANGES = ["20mV", "60mV", "200mV", "1V", "2V", "6V", "20V", "50V", "100V"]`
   - `DEFAULT_GP10_CORE_CHANNELS` (4 required primary channels in Channel 1 -> Channel 4 order) & `DEFAULT_GP10_EXTRA_CHANNELS = []`
   - `MOSFET_DEFAULT_VOLT = 12.0`, `MOSFET_MIN_VOLT = 4.5`, `MOSFET_MAX_VOLT = 32.0`, `MOSFET_CURRENT_LIMIT = 0.10`
   - `SHUNT_RATIO_A_PER_MV = 10.0` (500A / 50mV shunt)
-  - `TEMP_PRESETS`: High (`60.0 °C`), Normal (`23.0 °C`), Cold (`-20.0 °C`), Cold (`-17.0 °C`)
-  - `DEFAULT_SOAK_MIN = 35.0`, `DEFAULT_PRE_SHORT_DELAY_S = 5.0`, `DEFAULT_SHORT_DURATION_S = 120.0`, `WARN_CELL_TEMP_C = 75.0`, `MAX_SAFE_TEMP_C = 130.0`, `STOP_VOLTAGE_V = 0.10`, `STOP_TEMP_OFFSET_C = 10.0`, `PASS_DEBOUNCE_SEC = 5.0`, `MAX_SHORT_DURATION_MIN = 120.0` (`MAX_SHORT_SEC = 7200.0`)
+  - `TEMP_PRESETS`: High (`60.0 °C`), Normal (`23.0 °C`), Cold (`-20.0 °C`), Cold (`-17.0 °C`), plus `TEMP_PRESET_CUSTOM = "Custom"` strictly bounded by `MIN_TEST_TEMP_C = -40.0` to `MAX_TEST_TEMP_C = 80.0` via `validate_test_temp()` (enforced in GUI, `test_engine.py`, `hardware_real.py`, and `hardware_sim.py`) and `format_temp_tag()` for filename-safe tags
+  - `DEFAULT_SOAK_MIN = 35.0`, `DEFAULT_PRE_SHORT_DELAY_S = 5.0`, `DEFAULT_SHORT_DURATION_MIN = 2.0` (`DEFAULT_SHORT_DURATION_S = 120.0`), bounded by `MIN_SHORT_DURATION_MIN = 0.1` to `MAX_SHORT_DURATION_MIN = 120.0` (`MAX_SHORT_SEC = 7200.0`) via `validate_short_duration_min()`, `WARN_CELL_TEMP_C = 75.0`, `MAX_SAFE_TEMP_C = 130.0`, `MAX_CONSECUTIVE_COMM_ERRORS = 3` (Comm-Loss Watchdog), `APP_SETTINGS_FILE` (`settings.json` non-sensitive persistence via `load_app_settings()`/`save_app_settings()`), `STOP_VOLTAGE_V = 0.10`, `STOP_TEMP_OFFSET_C = 10.0`, `PASS_DEBOUNCE_SEC = 5.0`
 - **Reads/Writes**: Pure constants; imported by all other 4 modules.
 
 ### `hardware_sim.py` (Block 2A — Physics & Instrument Simulator)
@@ -84,8 +84,8 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
 ### `hardware_real.py` + `drivers/` (Block 2B — Real Equipment Facade & Modular Adapters)
 - **`hardware_real.py` (Facade)**: Contains `RealHardware` and re-exports `auto_detect_real_equipment` so all existing imports remain 100% compatible.
 - **`drivers/visa_utils.py`**: `PYVISA_AVAILABLE`, `_visa_interface_tag()`, `_open_visa_resource()` (USB/USBTMC, GPIB, TCPIP, ASRL).
-- **`drivers/datalogger.py`**: `_BaseTCPDatalogger` (persistent TCP + 1x auto-reconnect), `_BaseYokogawaDriver` (shared Yokogawa SR/FD0 driver differing only by `CH_DIGITS = 4` vs `3` and `MODEL_TAG`), `YokogawaGPDriver`, `YokogawaDXFXDriver`, `GraphtecGLDriver`, `_create_datalogger_driver()`.
-- **`drivers/oscilloscope.py`**: `_resolve_scope_params()`, `KeysightInfiniiVisionScope`, `KeysightInfiniiumScope`, `RohdeSchwarzRTOScope`, `LeCroyWaveScope`, `_create_scope_driver()`.
+- **`drivers/datalogger.py`**: `_BaseTCPDatalogger` (persistent TCP + 1x auto-reconnect), `_BaseYokogawaDriver` (shared Yokogawa SR/FD0 driver differing only by `CH_DIGITS = 4` vs `3` and `MODEL_TAG`), `YokogawaGPDriver`, `YokogawaDXFXDriver`, `_create_datalogger_driver()`.
+- **`drivers/oscilloscope.py`**: `_resolve_scope_params()`, `KeysightInfiniiVisionScope`, `_create_scope_driver()`.
 - **`drivers/psu.py`**: `_BasePSUAdapter`, `SCPISinglePSU`, `SCPIDualPSU`, `HPLegacySinglePSU`, `HPLegacyMultiPSU`, `_create_psu_driver()`, `_match_psu_profile()`.
 - **`drivers/autodetect.py`**: `_get_local_subnets()`, `_probe_tcp_port()`, `_drain_yokogawa_banner()`, `_identify_lan_datalogger()`, `auto_detect_real_equipment()`.
 
@@ -101,10 +101,10 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
 - **`ui/dialogs.py`**: Modal dialogs — `open_help_dialog()`, `open_scope_setup_dialog()`, `open_datalogger_setup_dialog()`, `show_pretest_verification_dialog()`, `show_resistance_verification_dialog()`, `show_admin_login_dialog()`, and Admin-gated `open_chamber_diagnostic_dialog()` (isolated ESPEC chamber-only diagnostic replacing the removed `test_chamber_only.py` CLI script).
 - **`CellShortGUI` (`main_gui.py`)**:
   - Uses `_read_and_validate_test_params()` as single shared Section 3 numeric validator for both `on_start()` and `on_pause_resume()`.
-  - `_build_ui(self)`: Left panel pins Section 4 (`Test Controls`) at bottom and places Sections 1–3 in a scrollable `Canvas` + `Scrollbar` (`<MouseWheel>`); Right panel shows status banner + `❓ Help / Guide` button (`on_open_help()`), 5 metric cards (including `SOAK TIMER`), tightened Matplotlib subplots (`8.0x4.6`), and a wide `ScrolledText` `System Event Log` (`height=6`) reserved at `side=tk.BOTTOM`.
+  - `_build_ui(self)`: Left panel pins Section 4 (`Test Controls`) at bottom and places Sections 1–3 in a scrollable `Canvas` + `Scrollbar` (`<MouseWheel>`); Right panel shows status banner + `❓ Help / Guide` button (`on_open_help()`), 5 metric cards (including unified `TIMER`), tightened Matplotlib subplots (`8.0x4.6`), and a wide `ScrolledText` `System Event Log` (`height=6`) reserved at `side=tk.BOTTOM`.
   - `_make_badge()` / `_set_badge()`: Renders color-coded badges (`OK` green, `Not Found` red, `Scan...` yellow, `Disabled` grey).
   - `_on_toggle_chamber()` / `_on_toggle_scope()`: Enables/disables Chamber GPIB, Test Temp, Soak time, and Scope GPIB entries and updates badges.
-  - `on_browse_folder()`: Opens `filedialog.askdirectory` to update `var_log_dir`.
+  - `on_browse_folder()` / `on_open_logs_folder()`: Opens `filedialog.askdirectory` to update `var_log_dir`, or opens the latest run's log subfolder / `test_logs/` in File Explorer via `os.startfile()` (stays enabled while tests run). Also supports Operator/Battery Model/Remarks traceability, `Return Chamber to 23°C After Test`, `settings.json` persistence, and `_on_close()` safe exit confirmation.
   - `on_open_gp10_setup()` / `on_push_gp10_config()` / `_get_gp10_cfg()`: Opens the GP10 Channel Configuration dialog (`CH` IDs, TC type, voltage/shunt ranges) and pushes settings to GP10 in a background daemon thread (`("GP10_CFG_DONE", (ok, msg))`).
   - `on_auto_detect()`: Runs `auto_detect_simulated` or `auto_detect_real_equipment` in a daemon thread and posts `("DETECT_DONE", res)`.
   - `_show_pretest_verification_modal()` / `on_start()` / `on_stop()` / `on_sim_overheat()` / `on_close()`: Validates inputs (MOSFET `4.5V–32.0V`), enforces the upfront Mandatory Pre-Test Safety Verification modal (3 checkboxes + `CONFIRM & START TEST`, logging confirmation timestamp), spawns `AutomationEngine.run_sequence(params)` in a daemon thread with uninterrupted automatic transitions (`RAMPING` -> `SOAKING` -> `PRE_SHORT` -> MOSFET ON), and handles Emergency Stop.
@@ -148,7 +148,7 @@ All worker threads (`AutomationEngine.run_sequence` and `on_auto_detect`'s `_sca
 |---|---|---|
 | `"LOG"` | `str` (message text) | Appends timestamped line to `self.txt_log`. |
 | `"STATUS"` | `(text: str, bg: str, fg: str)` | Updates `self.lbl_status` banner. |
-| `"SOAK_TIMER"` | `(remaining_sec: float, total_sec: float, state_str: str)` | Updates `lbl_soak_timer` (`--:--`, `WAITING`, `SKIPPED`, `MM:SS`, `MM:SS (PAUSED)`, `00:00 (DONE)`, `PRE-SHORT: X.Xs`, `PRE-SHORT: X.Xs (PAUSED)`, `SHORT ACTIVE`, or `RESET`) and `pb_soak` progress bar (0–100%). |
+| `"SOAK_TIMER"` | `(remaining_sec: float, total_sec: float, state_str: str)` | Updates unified `TIMER` card (`lbl_soak_timer` & `pb_soak` 0–100%): `ACTIVE`/`PAUSED`/`DONE` (Soaking `MM:SS`/`HH:MM:SS`), `PRE_SHORT`/`PRE_SHORT_PAUSED` (`X.Xs` amber), `SHORT_ACTIVE`/`SHORT_PAUSED` (`MM:SS`/`HH:MM:SS` red), `RES_WARMUP`/`RES_MEASURE`/`RES_PAUSED` (Resistance Check), and resets to `--:--` on `WAITING`/`SKIPPED`/`RESET`/`DONE` or Stop. |
 | `"DATA"` | `(el, tc, ta, vc, ia, extras, txt, bg, fg)` | Updates status banner, 4 metric cards, history lists (including extra TC curves), and triggers Matplotlib redraw. |
 | `"DETECT_DONE"` | `dict` (`chamber`, `psu`, `inj_psu`, `gp10`, `scope`, `logs`) | Re-enables Auto-Detect button, logs scan details, auto-fills found addresses, updates status badges. |
 | `"VERIFY_HW_DONE"` | `dict` (`all_ok`, `items`, `snapshot`, `logs`) | Re-enables Verify/Detect buttons, updates `OK`/`ERR`/`Disabled` badges, logs checks, and shows summary/issue dialog. |

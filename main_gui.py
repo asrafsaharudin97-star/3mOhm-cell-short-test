@@ -4,13 +4,15 @@
 # =====================================================================
 import os
 import re
+import ctypes
+import sys
 import json
 import time
 import queue
 import threading
 from datetime import datetime
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog, scrolledtext
+from tkinter import ttk, messagebox, filedialog, scrolledtext, font as tkfont
 
 import matplotlib
 matplotlib.use("TkAgg")
@@ -23,7 +25,7 @@ from hardware_real import RealHardware, auto_detect_real_equipment
 from test_engine import AutomationEngine
 from ui.widgets import ToolTip
 from ui.dialogs import (
-    open_help_dialog,
+    get_operator_guide_text,
     open_scope_setup_dialog,
     open_datalogger_setup_dialog,
     show_pretest_verification_dialog,
@@ -38,9 +40,15 @@ from ui.dialogs import (
 class CellShortGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("3mOhm Cell Short Circuit Test Automation")
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CellShortAutomation.App.1")
+        except Exception:
+            pass
+        self.root.title(f"Cell Short Automation {config.APP_VERSION}")
         self.root.geometry("1260x820")
-        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.root.minsize(1024, 680)
+        self._apply_window_icon()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.msg_queue = queue.Queue()
         self.stop_event = threading.Event()
@@ -69,8 +77,10 @@ class CellShortGUI:
         self._gp10_channels_manually_edited = False
         self.var_auto_cfg_gp10 = tk.BooleanVar(value=True)
 
-        # Keysight MSO6104A Oscilloscope Configuration
+        # Keysight MSO6104A Oscilloscope Configuration & App Settings path
         self.scope_cfg = config.load_scope_config()
+        self._settings_path = None
+        self._last_log_dir = None
 
         self.hist_t = []
         self.hist_tcell = []
@@ -90,7 +100,26 @@ class CellShortGUI:
                 self.root.unbind_class(_cls, _seq)
 
         self._build_ui()
+        self._load_persisted_settings()
         self.root.after(200, self._poll_queue)
+
+    def _apply_window_icon(self):
+        """Load custom app.ico for window titlebar and taskbar (PyInstaller --onedir compatible)."""
+        candidates = []
+        if getattr(sys, "frozen", False):
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                candidates.append(os.path.join(meipass, "app.ico"))
+            candidates.append(os.path.join(os.path.dirname(sys.executable), "app.ico"))
+        candidates.append(os.path.join(config.BASE_DIR, "app.ico"))
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.ico"))
+        for icon_path in candidates:
+            if os.path.isfile(icon_path):
+                try:
+                    self.root.iconbitmap(icon_path)
+                    return
+                except Exception:
+                    pass
 
     def _build_about_tab(self, parent):
         outer = ttk.Frame(parent)
@@ -112,7 +141,7 @@ class CellShortGUI:
         )
 
         meta_rows = [
-            ("Version:", "2.1 (Dec 26)"),
+            ("Version:", config.APP_VERSION),
             ("Developed by:", "Muhammad Asraf"),
             ("Role / Dept:", "Safety Eng, PSRC"),
         ]
@@ -134,6 +163,52 @@ class CellShortGUI:
                 anchor="w",
             ).grid(row=idx, column=1, sticky="w", pady=5)
 
+    def _build_help_tab(self, parent):
+        outer = ttk.Frame(parent, padding=24)
+        outer.pack(fill=tk.BOTH, expand=True)
+
+        card = tk.Frame(outer, bg="#ffffff", bd=1, relief=tk.SOLID, padx=36, pady=28)
+        card.pack(fill=tk.BOTH, expand=True)
+
+        tk.Label(
+            card,
+            text="Operator Guide & Safety Reference",
+            font=("Segoe UI", 16, "bold"),
+            bg="#ffffff",
+            fg="#1864ab",
+            anchor="w",
+        ).pack(fill=tk.X, pady=(0, 14))
+
+        ttk.Separator(card, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 14))
+
+        body = tk.Frame(card, bg="#ffffff")
+        body.pack(fill=tk.BOTH, expand=True)
+
+        vbar = ttk.Scrollbar(body, orient=tk.VERTICAL)
+        vbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.txt_help_guide = tk.Text(
+            body,
+            wrap=tk.WORD,
+            font=("Segoe UI", 10),
+            bg="#ffffff",
+            fg="#212529",
+            relief=tk.FLAT,
+            padx=8,
+            pady=6,
+            yscrollcommand=vbar.set,
+        )
+        self.txt_help_guide.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vbar.config(command=self.txt_help_guide.yview)
+        self.txt_help_guide.insert(tk.END, get_operator_guide_text())
+        self.txt_help_guide.config(state=tk.DISABLED)
+
+        def _on_help_wheel(event):
+            self.txt_help_guide.yview_scroll(int(-1 * (event.delta / 120)), "units")
+            return "break"
+
+        self.txt_help_guide.bind("<MouseWheel>", _on_help_wheel)
+
     def _build_ui(self):
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(fill=tk.BOTH, expand=True)
@@ -145,32 +220,39 @@ class CellShortGUI:
         self.notebook.add(tab_about, text="  About  ")
         self._build_about_tab(tab_about)
 
+        self.tab_help = ttk.Frame(self.notebook)
+        self.notebook.add(self.tab_help, text="  Help / Guide  ")
+        self._build_help_tab(self.tab_help)
+
         left = ttk.Frame(tab_main, padding=(8, 8, 4, 8))
         left.pack(side=tk.LEFT, fill=tk.Y)
 
         right = ttk.Frame(tab_main, padding=(4, 8, 8, 8))
         right.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
 
-        # --- PINNED SECTION 4: TEST CONTROLS (ALWAYS VISIBLE AT BOTTOM OF LEFT PANEL) ---
-        f4 = ttk.LabelFrame(left, text="4. Test Controls", padding=6)
+        # --- PINNED TEST CONTROLS (ALWAYS VISIBLE AT BOTTOM OF LEFT PANEL) ---
+        f4 = ttk.Frame(left, padding=6)
         f4.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 0))
         f4.columnconfigure(0, weight=1)
         f4.columnconfigure(1, weight=1)
 
         self.btn_start = tk.Button(
-            f4, text="▶ START TEST", bg="#1b7f37", fg="white",
-            font=("Segoe UI", 9, "bold"), height=1, command=self.on_start
+            f4, text="▶ START TEST", bg="#1b7f37", fg="#FFFFFF",
+            activebackground="#15672c", activeforeground="#FFFFFF", disabledforeground="#DEE2E6",
+            font=("Segoe UI", 9, "bold"), height=1, cursor="hand2", command=self.on_start
         )
         self.btn_start.grid(row=0, column=0, sticky="ew", padx=(0, 3), pady=2)
 
         self.btn_pause = tk.Button(
-            f4, text="⏸ PAUSE", bg="#f08c00", fg="white",
+            f4, text="⏸ PAUSE", bg="#f08c00", fg="#FFFFFF",
+            activebackground="#d97706", activeforeground="#FFFFFF", disabledforeground="#DEE2E6",
             font=("Segoe UI", 9, "bold"), height=1, state=tk.DISABLED, command=self.on_pause_resume
         )
         self.btn_pause.grid(row=0, column=1, sticky="ew", padx=(3, 0), pady=2)
 
         self.btn_stop = tk.Button(
-            f4, text="■ EMERGENCY STOP", bg="#c92a2a", fg="white",
+            f4, text="■ EMERGENCY STOP", bg="#c92a2a", fg="#FFFFFF",
+            activebackground="#a61e1e", activeforeground="#FFFFFF", disabledforeground="#DEE2E6",
             font=("Segoe UI", 9, "bold"), height=1, state=tk.DISABLED, command=self.on_stop
         )
         self.btn_stop.grid(row=1, column=0, columnspan=2, sticky="ew", pady=2)
@@ -216,7 +298,8 @@ class CellShortGUI:
 
         # --- 1. OPERATION MODE, SAMPLE & SAVE FOLDER ---
         f1 = ttk.LabelFrame(left_inner, text="1. Operation Mode & Data Storage", padding=6)
-        f1.pack(fill=tk.X, pady=2)
+        f1.pack(fill=tk.X, pady=4)
+        f1.columnconfigure(0, minsize=128)
 
         ttk.Label(f1, text="Mode:").grid(row=0, column=0, sticky="w")
         self.var_mode = tk.StringVar(value=config.MODE_REAL_TEST)
@@ -236,20 +319,40 @@ class CellShortGUI:
         self.ent_sample = ttk.Entry(f1, textvariable=self.var_sample, width=25)
         self.ent_sample.grid(row=1, column=1, columnspan=2, padx=4, pady=2, sticky="ew")
 
-        ttk.Label(f1, text="Save Folder:").grid(row=2, column=0, sticky="w")
+        ttk.Label(f1, text="Operator:").grid(row=2, column=0, sticky="w")
+        self.var_operator = tk.StringVar(value="")
+        self.ent_operator = ttk.Entry(f1, textvariable=self.var_operator, width=25)
+        self.ent_operator.grid(row=2, column=1, columnspan=2, padx=4, pady=2, sticky="ew")
+
+        ttk.Label(f1, text="Battery/Cell Model:").grid(row=3, column=0, sticky="w")
+        self.var_cell_model = tk.StringVar(value="")
+        self.ent_cell_model = ttk.Entry(f1, textvariable=self.var_cell_model, width=25)
+        self.ent_cell_model.grid(row=3, column=1, columnspan=2, padx=4, pady=2, sticky="ew")
+
+        ttk.Label(f1, text="Remarks:").grid(row=4, column=0, sticky="w")
+        self.var_remarks = tk.StringVar(value="")
+        self.ent_remarks = ttk.Entry(f1, textvariable=self.var_remarks, width=25)
+        self.ent_remarks.grid(row=4, column=1, columnspan=2, padx=4, pady=2, sticky="ew")
+
+        ttk.Label(f1, text="Save Folder:").grid(row=5, column=0, sticky="w")
+        f1.columnconfigure(1, weight=1)
         self.var_log_dir = tk.StringVar(value=config.DEFAULT_LOG_DIR)
-        self.ent_log_dir = ttk.Entry(f1, textvariable=self.var_log_dir, width=18)
-        self.ent_log_dir.grid(row=2, column=1, padx=(4, 2), pady=2, sticky="ew")
+        self.ent_log_dir = ttk.Entry(f1, textvariable=self.var_log_dir, width=20)
+        self.ent_log_dir.grid(row=5, column=1, padx=(4, 2), pady=2, sticky="ew")
         self.btn_browse = ttk.Button(f1, text="Browse...", width=9, command=self.on_browse_folder)
-        self.btn_browse.grid(row=2, column=2, padx=(2, 4), pady=2)
+        self.btn_browse.grid(row=5, column=2, padx=(2, 4), pady=2)
+        self.var_log_dir.trace_add("write", self._on_log_dir_changed)
+        self.ent_log_dir.bind("<Configure>", self._on_log_dir_changed, add="+")
+        self.ent_log_dir.bind("<FocusOut>", self._on_log_dir_changed, add="+")
+        self._on_log_dir_changed()
 
         self.var_ff = tk.BooleanVar(value=True)
         self.chk_ff = ttk.Checkbutton(f1, text="Fast-Forward (Dry Test only)", variable=self.var_ff)
-        self.chk_ff.grid(row=3, column=0, columnspan=3, sticky="w", pady=2)
+        self.chk_ff.grid(row=6, column=0, columnspan=3, sticky="w", pady=2)
 
         # --- 2. Equipment Connections ---
         f2 = ttk.LabelFrame(left_inner, text="2. Equipment Connections", padding=6)
-        f2.pack(fill=tk.X, pady=2)
+        f2.pack(fill=tk.X, pady=4)
 
         f2_btn_bar = ttk.Frame(f2)
         f2_btn_bar.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
@@ -257,14 +360,16 @@ class CellShortGUI:
         f2_btn_bar.columnconfigure(1, weight=1)
 
         self.btn_verify_hw = tk.Button(
-            f2_btn_bar, text="✔ VERIFY EQUIPMENT", bg="#0ca678", fg="white",
-            font=("Segoe UI", 8, "bold"), command=self.on_verify_equipment
+            f2_btn_bar, text="✔ VERIFY EQUIPMENT", bg="#0ca678", fg="#FFFFFF",
+            activebackground="#099268", activeforeground="#FFFFFF", disabledforeground="#DEE2E6",
+            font=("Segoe UI", 8, "bold"), cursor="hand2", command=self.on_verify_equipment
         )
         self.btn_verify_hw.grid(row=0, column=0, sticky="ew", padx=(0, 3))
 
         self.btn_detect = tk.Button(
-            f2_btn_bar, text="Auto-Detect", bg="#495057", fg="white",
-            font=("Segoe UI", 8), command=self.on_auto_detect
+            f2_btn_bar, text="Auto-Detect", bg="#495057", fg="#FFFFFF",
+            activebackground="#343a40", activeforeground="#FFFFFF", disabledforeground="#DEE2E6",
+            font=("Segoe UI", 8, "bold"), cursor="hand2", command=self.on_auto_detect
         )
         self.btn_detect.grid(row=0, column=1, sticky="ew", padx=(3, 0))
 
@@ -408,60 +513,85 @@ class CellShortGUI:
 
         # --- 3. TEST PARAMETERS ---
         f3 = ttk.LabelFrame(left_inner, text="3. Test Parameters", padding=6)
-        f3.pack(fill=tk.X, pady=2)
+        f3.pack(fill=tk.X, pady=4)
+        f3.columnconfigure(0, minsize=128)
+        f3.columnconfigure(1, weight=1)
 
         ttk.Label(f3, text="Test Temp:").grid(row=0, column=0, sticky="w")
         self.var_temp_preset = tk.StringVar(value="Normal (23.0 °C)")
         self.cmb_temp_preset = ttk.Combobox(
             f3, textvariable=self.var_temp_preset,
-            values=list(config.TEMP_PRESETS.keys()),
+            values=list(config.TEMP_PRESETS.keys()) + [config.TEMP_PRESET_CUSTOM],
             state="readonly", width=22
         )
         self.cmb_temp_preset.grid(row=0, column=1, padx=4, pady=2)
+        self.cmb_temp_preset.bind("<<ComboboxSelected>>", self._on_temp_preset_changed)
 
-        ttk.Label(f3, text="Soak (30-45 min):").grid(row=1, column=0, sticky="w")
+        self.frm_custom_temp = ttk.Frame(f3)
+        self.frm_custom_temp.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 2))
+        ttk.Label(self.frm_custom_temp, text="Custom Temp:").pack(side=tk.LEFT)
+        self.var_custom_temp = tk.StringVar(value="23.0")
+        self.ent_custom_temp = ttk.Entry(
+            self.frm_custom_temp, textvariable=self.var_custom_temp, width=10, state=tk.DISABLED
+        )
+        self.ent_custom_temp.pack(side=tk.LEFT, padx=(6, 4))
+        ttk.Label(self.frm_custom_temp, text="°C (-40 to 80)").pack(side=tk.LEFT)
+        self.frm_custom_temp.grid_remove()
+
+        ttk.Label(f3, text="Soak (30-45 min):").grid(row=2, column=0, sticky="w")
         self.var_soak = tk.StringVar(value=str(config.DEFAULT_SOAK_MIN))
         self.ent_soak = ttk.Entry(f3, textvariable=self.var_soak, width=24)
-        self.ent_soak.grid(row=1, column=1, padx=4, pady=2)
+        self.ent_soak.grid(row=2, column=1, padx=4, pady=2)
 
-        ttk.Label(f3, text="MOSFET Volt (V):").grid(row=2, column=0, sticky="w")
+        ttk.Label(f3, text="MOSFET Volt (V):").grid(row=3, column=0, sticky="w")
         self.var_mv = tk.StringVar(value=str(config.MOSFET_DEFAULT_VOLT))
         self.ent_mv = ttk.Entry(f3, textvariable=self.var_mv, width=24)
-        self.ent_mv.grid(row=2, column=1, padx=4, pady=2)
+        self.ent_mv.grid(row=3, column=1, padx=4, pady=2)
 
-        ttk.Label(f3, text="Shunt Ratio (A/mV):").grid(row=3, column=0, sticky="w")
+        ttk.Label(f3, text="Shunt Ratio (A/mV):").grid(row=4, column=0, sticky="w")
         self.var_shunt = tk.StringVar(value=str(config.SHUNT_RATIO_A_PER_MV))
         self.ent_shunt = ttk.Entry(f3, textvariable=self.var_shunt, width=24)
-        self.ent_shunt.grid(row=3, column=1, padx=4, pady=2)
+        self.ent_shunt.grid(row=4, column=1, padx=4, pady=2)
 
-        ttk.Label(f3, text="Pre-Short Delay (s):").grid(row=4, column=0, sticky="w")
+        ttk.Label(f3, text="Pre-Short Delay (s):").grid(row=5, column=0, sticky="w")
         self.var_pre_short = tk.StringVar(value=str(config.DEFAULT_PRE_SHORT_DELAY_S))
         self.ent_pre_short = ttk.Entry(f3, textvariable=self.var_pre_short, width=24)
-        self.ent_pre_short.grid(row=4, column=1, padx=4, pady=2)
+        self.ent_pre_short.grid(row=5, column=1, padx=4, pady=2)
 
-        ttk.Label(f3, text="Inject Current (A):").grid(row=5, column=0, sticky="w")
+        ttk.Label(f3, text="Short Duration (min):").grid(row=6, column=0, sticky="w")
+        self.var_short_dur = tk.StringVar(value=f"{config.DEFAULT_SHORT_DURATION_MIN:g}")
+        self.ent_short_dur = ttk.Entry(f3, textvariable=self.var_short_dur, width=24)
+        self.ent_short_dur.grid(row=6, column=1, padx=4, pady=2)
+
+        ttk.Label(f3, text="Inject Current (A):").grid(row=7, column=0, sticky="w")
         self.var_inj_curr = tk.StringVar(value=str(config.DEFAULT_INJ_CURRENT_A))
         self.ent_inj_curr = ttk.Entry(f3, textvariable=self.var_inj_curr, width=24, state=tk.DISABLED)
-        self.ent_inj_curr.grid(row=5, column=1, padx=4, pady=2)
+        self.ent_inj_curr.grid(row=7, column=1, padx=4, pady=2)
 
-        ttk.Label(f3, text="Inj. Volt Limit (V):").grid(row=6, column=0, sticky="w")
+        ttk.Label(f3, text="Inj. Volt Limit (V):").grid(row=8, column=0, sticky="w")
         self.var_inj_vlim = tk.StringVar(value=str(config.DEFAULT_INJ_VOLT_LIMIT_V))
         self.ent_inj_vlim = ttk.Entry(f3, textvariable=self.var_inj_vlim, width=24, state=tk.DISABLED)
-        self.ent_inj_vlim.grid(row=6, column=1, padx=4, pady=2)
+        self.ent_inj_vlim.grid(row=8, column=1, padx=4, pady=2)
 
-        ttk.Label(f3, text="Dummy Cell OCV (V):").grid(row=7, column=0, sticky="w")
+        ttk.Label(f3, text="Dummy Cell OCV (V):").grid(row=9, column=0, sticky="w")
         self.var_dummy_ocv = tk.StringVar(value=str(config.DEFAULT_DUMMY_CELL_OCV_V))
         self.ent_dummy_ocv = ttk.Entry(f3, textvariable=self.var_dummy_ocv, width=24, state=tk.DISABLED)
-        self.ent_dummy_ocv.grid(row=7, column=1, padx=4, pady=2)
+        self.ent_dummy_ocv.grid(row=9, column=1, padx=4, pady=2)
 
-        ttk.Label(f3, text="Dummy Cell Current Limit (A):").grid(row=8, column=0, sticky="w")
+        ttk.Label(f3, text="Dummy Cell Current Limit (A):").grid(row=10, column=0, sticky="w")
         self.var_dummy_curr = tk.StringVar(value=str(config.DEFAULT_DUMMY_CELL_CURR_A))
         self.ent_dummy_curr = ttk.Entry(f3, textvariable=self.var_dummy_curr, width=24, state=tk.DISABLED)
-        self.ent_dummy_curr.grid(row=8, column=1, padx=4, pady=2)
+        self.ent_dummy_curr.grid(row=10, column=1, padx=4, pady=2)
 
         self.var_cutoff = tk.BooleanVar(value=True)
         self.chk_cutoff = ttk.Checkbutton(f3, text="Auto Cut-Off if Cell Temp > 130°C", variable=self.var_cutoff)
-        self.chk_cutoff.grid(row=9, column=0, columnspan=2, sticky="w", pady=2)
+        self.chk_cutoff.grid(row=11, column=0, columnspan=2, sticky="w", pady=2)
+
+        self.var_return_ambient = tk.BooleanVar(value=False)
+        self.chk_return_ambient = ttk.Checkbutton(
+            f3, text="Return Chamber to 23°C After Test", variable=self.var_return_ambient
+        )
+        self.chk_return_ambient.grid(row=12, column=0, columnspan=2, sticky="w", pady=2)
 
         # --- RIGHT PANEL: STATUS, METRIC CARDS, SYSTEM EVENT LOG (BOTTOM) & LIVE PLOTS ---
         top_r = ttk.Frame(right)
@@ -469,28 +599,39 @@ class CellShortGUI:
 
         status_bar = ttk.Frame(top_r)
         status_bar.pack(fill=tk.X, pady=(0, 6))
+        status_bar.columnconfigure(0, weight=1)
+        status_bar.columnconfigure(1, weight=0)
+        status_bar.columnconfigure(2, weight=0)
+        status_bar.columnconfigure(3, weight=0)
 
         self.lbl_status = tk.Label(
             status_bar, text="STATUS: IDLE", bg="#e9ecef", fg="#212529",
-            font=("Segoe UI", 11, "bold"), padx=10, pady=8, relief=tk.GROOVE
+            font=("Segoe UI", 11, "bold"), padx=10, pady=8, relief=tk.GROOVE,
+            width=1, anchor="w",
         )
-        self.lbl_status.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
-        self.btn_help = ttk.Button(status_bar, text="❓ Help / Guide", command=self.on_open_help)
-        self.btn_help.pack(side=tk.RIGHT, padx=(6, 0), fill=tk.Y)
-
-        self.btn_admin_auth = tk.Button(
-            status_bar, text="🔒 Admin Login", bg="#e9ecef", fg="#212529",
-            font=("Segoe UI", 8, "bold"), relief=tk.RAISED, bd=1, padx=8,
-            command=self.on_toggle_admin_auth,
-        )
-        self.btn_admin_auth.pack(side=tk.RIGHT, padx=(6, 0), fill=tk.Y)
+        self.lbl_status.grid(row=0, column=0, sticky="nsew")
 
         self.btn_test_chamber = tk.Button(
-            status_bar, text="🌡 Test Chamber Only...", bg="#e7f5ff", fg="#1864ab",
+            status_bar, text="🌡 Test Chamber", bg="#e7f5ff", fg="#1864ab",
+            activebackground="#d0ebff", activeforeground="#1864ab", disabledforeground="#868E96",
             font=("Segoe UI", 8, "bold"), relief=tk.RAISED, bd=1, padx=8,
             command=self.on_open_chamber_diagnostic, state=tk.DISABLED,
         )
+        self.btn_test_chamber.grid(row=0, column=1, padx=(6, 0), sticky="ns")
+        self.btn_test_chamber.grid_remove()
+
+        self.btn_admin_auth = tk.Button(
+            status_bar, text="🔒 Admin", bg="#e9ecef", fg="#212529",
+            activebackground="#dee2e6", activeforeground="#212529", disabledforeground="#868E96",
+            font=("Segoe UI", 8, "bold"), relief=tk.RAISED, bd=1, padx=8, cursor="hand2",
+            command=self.on_toggle_admin_auth,
+        )
+        self.btn_admin_auth.grid(row=0, column=2, padx=(6, 0), sticky="ns")
+
+        self.btn_open_logs = ttk.Button(
+            status_bar, text="📂 Open Logs Folder", cursor="hand2", command=self.on_open_logs_folder
+        )
+        self.btn_open_logs.grid(row=0, column=3, padx=(6, 0), sticky="ns")
 
         cards = ttk.Frame(top_r)
         cards.pack(fill=tk.X)
@@ -502,12 +643,12 @@ class CellShortGUI:
         self.lbl_volt  = self._make_card(cards, 2, "CELL VOLTAGE", "-- V", "#2b8a3e")
         self.lbl_curr  = self._make_card(cards, 3, "SHORT CURRENT", "-- A", "#e67700")
 
-        # 5th card: SOAK TIMER + horizontal progress bar
+        # 5th card: unified TIMER + horizontal progress bar
         soak_box = tk.Frame(cards, bd=1, relief=tk.SOLID, bg="white", padx=10, pady=6)
         soak_box.grid(row=0, column=4, padx=4, sticky="nsew")
-        tk.Label(soak_box, text="SOAK TIMER", font=("Segoe UI", 8, "bold"), fg="#495057", bg="white").pack(anchor="w")
+        tk.Label(soak_box, text="TIMER", font=("Segoe UI", 8, "bold"), fg="#495057", bg="white").pack(anchor="w")
         self.lbl_soak_timer = tk.Label(
-            soak_box, text="--:--", font=("Consolas", 13, "bold"), fg="#495057", bg="white"
+            soak_box, text="--:--", font=(self._mono_family(), 13, "bold"), fg="#495057", bg="white"
         )
         self.lbl_soak_timer.pack(anchor="e")
         self.pb_soak = ttk.Progressbar(soak_box, orient=tk.HORIZONTAL, mode="determinate", maximum=100.0)
@@ -591,13 +732,23 @@ class CellShortGUI:
         ToolTip(self.chk_use_scope, "Enable an optional GPIB oscilloscope to capture millisecond-scale initial peak short-circuit current and minimum voltage.")
         ToolTip(self.btn_cfg_scope, "Customize Horizontal Scale, per-Channel Vertical Scale (Active Channels only), probe ratio and Trigger Source/Slope/Level.")
         ToolTip(self.ent_pre_short, "Safe baseline logging countdown (seconds) before firing the MOSFET. Allows clean pre-short baseline recording.")
+        ToolTip(self.ent_short_dur, f"Active MOSFET short-circuit duration in minutes ({config.MIN_SHORT_DURATION_MIN:g} to {config.MAX_SHORT_DURATION_MIN:g} min; decimals allowed, e.g., 0.5 = 30s).")
+        ToolTip(self.ent_custom_temp, f"Custom chamber target temperature in °C (allowed safety range: {config.MIN_TEST_TEMP_C:.0f} to {config.MAX_TEST_TEMP_C:.0f} °C).")
         ToolTip(self.chk_cutoff, "Safety: Immediately turns MOSFET PSU OFF and marks FAIL if Cell Temp (or any safety-checked TC) exceeds 130°C.")
+        ToolTip(self.chk_return_ambient, "Optional post-test chamber safety: commands the chamber setpoint back to 23.0°C after the test finishes.")
         ToolTip(self.btn_start, "Start the automated 3mOhm Cell Short Circuit test sequence and begin real-time Excel/CSV logging.")
         ToolTip(self.btn_pause, "Pause or Resume the test. Safely turns MOSFET OFF while paused during Short Circuit and freezes the Soak Timer.")
         ToolTip(self.btn_stop, "EMERGENCY STOP: Immediately cuts MOSFET OFF, sets chamber to STANDBY, and saves all logged data to Excel.")
         ToolTip(self.btn_sim_overheat, "Simulation only: Injects a >130°C overheat fault to verify Auto Cut-Off and FAIL alert behavior.")
-        ToolTip(self.btn_help, "Open the Operator Quick-Start Guide, Button Reference, and Safety Rules.")
-        ToolTip(self.btn_admin_auth, "Admin Login to unlock Simulation Mode for training/dry runs, or Admin Logout to lock back to Live Hardware modes.")
+        ToolTip(self.btn_open_logs, "Open the test logs folder in File Explorer to view Excel reports and oscilloscope captures.")
+        self._log_dir_tooltip = ToolTip(
+            self.ent_log_dir,
+            lambda: f"Save Folder path:\n{os.path.abspath(self.var_log_dir.get().strip() or config.DEFAULT_LOG_DIR)}",
+        )
+        self._admin_tooltip = ToolTip(
+            self.btn_admin_auth,
+            lambda: "Admin Bypass ON — click to log out" if self.is_admin_unlocked else "Click for Admin Login",
+        )
         ToolTip(self.btn_test_chamber, "Admin-only isolated ESPEC temperature chamber diagnostic (no PSU, datalogger, or oscilloscope required).")
 
     def _get_connection_fingerprint(self):
@@ -635,7 +786,7 @@ class CellShortGUI:
         self._verified_fingerprint = None
 
     def on_open_help(self):
-        open_help_dialog(self)
+        self.notebook.select(self.tab_help)
 
     def on_open_chamber_diagnostic(self):
         if not self.is_admin_unlocked or self.is_running:
@@ -649,9 +800,12 @@ class CellShortGUI:
             if show_admin_login_dialog(self):
                 self.is_admin_unlocked = True
                 self.admin_bypass = True
-                self.btn_admin_auth.config(text="🔓 Admin Active (Bypass ON)", bg="#d9480f", fg="white")
-                self.btn_test_chamber.config(state=tk.NORMAL)
-                self.btn_test_chamber.pack(side=tk.RIGHT, padx=(6, 0), fill=tk.Y)
+                self.btn_admin_auth.config(
+                    text="🔓 Admin ON", bg="#d9480f", fg="#FFFFFF",
+                    activebackground="#b83b0b", activeforeground="#FFFFFF", cursor="hand2",
+                )
+                self.btn_test_chamber.config(state=tk.NORMAL, cursor="hand2")
+                self.btn_test_chamber.grid()
                 self.cmb_mode.config(values=config.OPERATION_MODES)
                 self._append_log("Admin Login succeeded. Simulation Mode & Hardware Dry-Run unlocked; Pre-check bypass enabled.")
         else:
@@ -660,9 +814,12 @@ class CellShortGUI:
             self.admin_bypass = False
             if self._chamber_diag_win is not None and self._chamber_diag_win.winfo_exists():
                 self._chamber_diag_win._diag_close()
-            self.btn_test_chamber.config(state=tk.DISABLED)
-            self.btn_test_chamber.pack_forget()
-            self.btn_admin_auth.config(text="🔒 Admin Login", bg="#e9ecef", fg="#212529")
+            self.btn_test_chamber.config(state=tk.DISABLED, cursor="")
+            self.btn_test_chamber.grid_remove()
+            self.btn_admin_auth.config(
+                text="🔒 Admin", bg="#e9ecef", fg="#212529",
+                activebackground="#dee2e6", activeforeground="#212529", cursor="hand2",
+            )
             operator_modes = [
                 m for m in config.OPERATION_MODES
                 if config.is_real_hardware_mode(m) and not config.is_hardware_dry_run_mode(m)
@@ -687,27 +844,34 @@ class CellShortGUI:
             return
         if enabled:
             ch_on = self.var_use_chamber.get()
-            self.cmb_temp_preset.config(state="readonly" if ch_on else tk.DISABLED)
+            allow_temp = ch_on and (not self.is_running)
+            self.cmb_temp_preset.config(state="readonly" if allow_temp else tk.DISABLED)
+            self._sync_custom_temp_widget(params_enabled=not self.is_running)
             self.ent_soak.config(state=tk.NORMAL if ch_on else tk.DISABLED)
             self.ent_mv.config(state=tk.NORMAL)
             self.ent_shunt.config(state=tk.NORMAL)
             self.ent_pre_short.config(state=tk.DISABLED if is_res else tk.NORMAL)
+            self.ent_short_dur.config(state=tk.DISABLED if is_res else tk.NORMAL)
             self.ent_inj_curr.config(state=tk.NORMAL if is_res else tk.DISABLED)
             self.ent_inj_vlim.config(state=tk.NORMAL if is_res else tk.DISABLED)
             self.ent_dummy_ocv.config(state=tk.NORMAL if is_dry else tk.DISABLED)
             self.ent_dummy_curr.config(state=tk.NORMAL if is_dry else tk.DISABLED)
             self.chk_cutoff.config(state=tk.DISABLED if is_res else tk.NORMAL)
+            self.chk_return_ambient.config(state=tk.NORMAL if (ch_on and not is_res) else tk.DISABLED)
         else:
             self.cmb_temp_preset.config(state=tk.DISABLED)
+            self._sync_custom_temp_widget(params_enabled=False)
             self.ent_soak.config(state=tk.DISABLED)
             self.ent_mv.config(state=tk.DISABLED)
             self.ent_shunt.config(state=tk.DISABLED)
             self.ent_pre_short.config(state=tk.DISABLED)
+            self.ent_short_dur.config(state=tk.DISABLED)
             self.ent_inj_curr.config(state=tk.DISABLED)
             self.ent_inj_vlim.config(state=tk.DISABLED)
             self.ent_dummy_ocv.config(state=tk.DISABLED)
             self.ent_dummy_curr.config(state=tk.DISABLED)
             self.chk_cutoff.config(state=tk.DISABLED)
+            self.chk_return_ambient.config(state=tk.DISABLED)
 
     def _on_mode_changed(self, _evt=None):
         mode = self.var_mode.get()
@@ -767,6 +931,9 @@ class CellShortGUI:
         if enabled:
             self.cmb_mode.config(state="readonly")
             self.ent_sample.config(state=tk.NORMAL)
+            self.ent_operator.config(state=tk.NORMAL)
+            self.ent_cell_model.config(state=tk.NORMAL)
+            self.ent_remarks.config(state=tk.NORMAL)
             self.ent_log_dir.config(state=tk.NORMAL)
             self.btn_browse.config(state=tk.NORMAL)
             self.btn_detect.config(state=tk.NORMAL)
@@ -788,7 +955,8 @@ class CellShortGUI:
             self._on_mode_changed()
         else:
             for w in (
-                self.cmb_mode, self.ent_sample, self.ent_log_dir, self.btn_browse, self.chk_ff,
+                self.cmb_mode, self.ent_sample, self.ent_operator, self.ent_cell_model, self.ent_remarks,
+                self.ent_log_dir, self.btn_browse, self.chk_ff,
                 self.btn_detect, self.btn_verify_hw, self.btn_admin_auth, self.btn_test_chamber, self.chk_use_chamber, self.ent_ch_gpib,
                 self.cmb_psu_profile, self.ent_psu_gpib, self.cmb_psu_ch,
                 self.cmb_inj_psu_profile, self.ent_inj_psu_gpib, self.cmb_inj_psu_ch,
@@ -798,13 +966,31 @@ class CellShortGUI:
             ):
                 w.config(state=tk.DISABLED)
 
+    def _sync_custom_temp_widget(self, params_enabled=None):
+        """Show and enable Custom Temp entry only when 'Custom' is selected and controls are unlocked."""
+        is_custom = self.var_temp_preset.get() == config.TEMP_PRESET_CUSTOM
+        if is_custom:
+            self.frm_custom_temp.grid()
+        else:
+            self.frm_custom_temp.grid_remove()
+        if params_enabled is None:
+            params_enabled = not self.is_running
+        allow_entry = is_custom and bool(params_enabled) and (not self.is_running) and self.var_use_chamber.get()
+        self.ent_custom_temp.config(state=tk.NORMAL if allow_entry else tk.DISABLED)
+
+    def _on_temp_preset_changed(self, _evt=None):
+        self._sync_custom_temp_widget()
+
     def _on_toggle_chamber(self):
         if self.is_running:
             return
         enabled = self.var_use_chamber.get()
         self.ent_ch_gpib.config(state=tk.NORMAL if enabled else tk.DISABLED)
         self.cmb_temp_preset.config(state="readonly" if enabled else tk.DISABLED)
+        self._sync_custom_temp_widget(params_enabled=True)
         self.ent_soak.config(state=tk.NORMAL if enabled else tk.DISABLED)
+        is_res = config.is_verify_resistance_mode(self.var_mode.get())
+        self.chk_return_ambient.config(state=tk.NORMAL if (enabled and not is_res) else tk.DISABLED)
         if not enabled:
             self._set_badge(self.badge_chamber, "Disabled")
         elif self.badge_chamber.cget("text") == "Disabled":
@@ -1093,11 +1279,20 @@ class CellShortGUI:
 
         threading.Thread(target=_verify_worker, daemon=True).start()
 
+    def _mono_family(self):
+        if not hasattr(self, "_cached_mono_family"):
+            try:
+                fams = set(tkfont.families(self.root))
+                self._cached_mono_family = "Consolas" if "Consolas" in fams else "Courier New"
+            except Exception:
+                self._cached_mono_family = "Courier New"
+        return self._cached_mono_family
+
     def _make_card(self, parent, col, title, init_text, color):
         box = tk.Frame(parent, bd=1, relief=tk.SOLID, bg="white", padx=10, pady=6)
         box.grid(row=0, column=col, padx=4, sticky="nsew")
         tk.Label(box, text=title, font=("Segoe UI", 8, "bold"), fg="#495057", bg="white").pack(anchor="w")
-        lbl = tk.Label(box, text=init_text, font=("Consolas", 15, "bold"), fg=color, bg="white")
+        lbl = tk.Label(box, text=init_text, font=(self._mono_family(), 15, "bold"), fg=color, bg="white")
         lbl.pack(anchor="e")
         return lbl
 
@@ -1111,6 +1306,43 @@ class CellShortGUI:
             self.txt_log.delete("1.0", f"{excess + 1}.0")
         self.txt_log.see(tk.END)
         self.txt_log.config(state=tk.DISABLED)
+
+    def _on_log_dir_changed(self, *_args):
+        """Auto-scroll Save Folder entry to the end so the target folder name is always visible."""
+        if hasattr(self, "ent_log_dir"):
+            def _scroll_end():
+                try:
+                    self.ent_log_dir.icursor(tk.END)
+                    self.ent_log_dir.xview_moveto(1.0)
+                except Exception:
+                    pass
+            _scroll_end()
+            try:
+                self.ent_log_dir.after_idle(_scroll_end)
+            except Exception:
+                pass
+
+    def on_open_logs_folder(self):
+        """Open the most recent run's log subfolder (or base test_logs folder) in File Explorer."""
+        if self._last_log_dir and os.path.isdir(self._last_log_dir):
+            target_dir = self._last_log_dir
+        else:
+            target_dir = self.var_log_dir.get().strip() or config.DEFAULT_LOG_DIR
+            try:
+                os.makedirs(target_dir, exist_ok=True)
+            except Exception as exc:
+                messagebox.showerror(
+                    "Open Logs Folder Failed",
+                    f"Could not create or access logs folder '{target_dir}':\n{exc}",
+                )
+                return
+        try:
+            os.startfile(target_dir)
+        except Exception as exc:
+            messagebox.showerror(
+                "Open Logs Folder Failed",
+                f"Could not open logs folder '{target_dir}':\n{exc}",
+            )
 
     def on_browse_folder(self):
         current_dir = self.var_log_dir.get().strip()
@@ -1138,10 +1370,18 @@ class CellShortGUI:
     def _read_and_validate_test_params(self):
         """Parse and validate Section 3 test parameters; returns dict or None on validation error."""
         preset_key = self.var_temp_preset.get()
-        target_temp = config.TEMP_PRESETS.get(preset_key)
-        if target_temp is None:
-            nums = re.findall(r"[-+]?\d*\.\d+|[-+]?\d+", preset_key)
-            target_temp = float(nums[0]) if nums else 23.0
+        try:
+            if preset_key == config.TEMP_PRESET_CUSTOM:
+                target_temp = config.validate_test_temp(self.var_custom_temp.get())
+            else:
+                target_temp = config.TEMP_PRESETS.get(preset_key)
+                if target_temp is None:
+                    nums = re.findall(r"[-+]?\d*\.\d+|[-+]?\d+", preset_key)
+                    target_temp = float(nums[0]) if nums else 23.0
+                target_temp = config.validate_test_temp(target_temp)
+        except ValueError as exc:
+            messagebox.showerror("Test Temperature Out of Range", str(exc))
+            return None
 
         try:
             soak_min = float(self.var_soak.get()) if self.var_use_chamber.get() else 0.0
@@ -1213,13 +1453,24 @@ class CellShortGUI:
                 )
                 return None
 
+        short_duration_min = config.DEFAULT_SHORT_DURATION_MIN
+        if not config.is_verify_resistance_mode(self.var_mode.get()):
+            try:
+                short_duration_min = config.validate_short_duration_min(self.var_short_dur.get())
+            except ValueError as exc:
+                messagebox.showerror("Short Duration Out of Range", str(exc))
+                return None
+
         return {
             "target_temp": target_temp,
             "soak_min": soak_min,
             "mosfet_v": mosfet_v,
             "shunt_ratio": shunt_ratio,
             "pre_short_delay_s": pre_short_delay_s,
+            "short_duration_min": short_duration_min,
+            "short_duration_s": short_duration_min * 60.0,
             "auto_cutoff": self.var_cutoff.get(),
+            "return_chamber_ambient": bool(self.var_return_ambient.get()),
             "inj_current_a": inj_current_a,
             "inj_volt_limit": inj_volt_limit,
             "dummy_ocv_v": dummy_ocv_v,
@@ -1364,12 +1615,17 @@ class CellShortGUI:
         params = {
             "mode": mode_str,
             "sample_id": sample_id,
+            "operator": self.var_operator.get().strip(),
+            "cell_model": self.var_cell_model.get().strip(),
+            "remarks": self.var_remarks.get().strip(),
             "log_dir": log_dir,
             "target_temp": target_temp,
             "soak_min": soak_min,
             "mosfet_v": mosfet_v,
             "shunt_ratio": shunt_ratio,
             "pre_short_delay_s": pre_short_delay_s,
+            "short_duration_min": validated["short_duration_min"],
+            "short_duration_s": validated["short_duration_s"],
             "inj_current_a": inj_current_a,
             "inj_volt_limit": inj_volt_limit,
             "dummy_ocv_v": validated["dummy_ocv_v"],
@@ -1380,6 +1636,7 @@ class CellShortGUI:
             "use_scope": self.var_use_scope.get(),
             "fast_forward": self.var_ff.get() and (not is_real),
             "auto_cutoff": self.var_cutoff.get(),
+            "return_chamber_ambient": bool(self.var_return_ambient.get()),
             "chamber_gpib": self.var_ch_gpib.get().strip(),
             "psu_profile": self.var_psu_profile.get(),
             "psu_channel": int(self.var_psu_ch.get() or 1),
@@ -1402,6 +1659,7 @@ class CellShortGUI:
         }
 
         self.current_params = dict(params)
+        self._save_persisted_settings()
         engine = AutomationEngine(self.msg_queue, self.stop_event, self.pause_event)
         self.engine = engine
 
@@ -1432,6 +1690,7 @@ class CellShortGUI:
             updated = self._read_and_validate_test_params()
             if updated is None:
                 return
+            updated.pop("target_temp", None)
             if self.engine is not None:
                 changes = self.engine.update_params(updated)
                 if changes:
@@ -1446,6 +1705,8 @@ class CellShortGUI:
         if self.is_running:
             self.pause_event.clear()
             self.stop_event.set()
+            self.lbl_soak_timer.config(text="--:--", fg="#495057")
+            self.pb_soak["value"] = 0.0
             self._append_log("EMERGENCY STOP pressed!")
 
     @staticmethod
@@ -1474,35 +1735,42 @@ class CellShortGUI:
             elif tag == "SOAK_TIMER":
                 rem_sec, total_sec, state_str = payload
                 sec_i = max(0, int(round(rem_sec)))
-                mmss = f"{sec_i // 60:02d}:{sec_i % 60:02d}"
+                if sec_i >= 3600:
+                    time_str = f"{sec_i // 3600:02d}:{(sec_i % 3600) // 60:02d}:{sec_i % 60:02d}"
+                else:
+                    time_str = f"{sec_i // 60:02d}:{sec_i % 60:02d}"
                 pct = 100.0 * (1.0 - (rem_sec / total_sec)) if total_sec and total_sec > 0 else 0.0
                 pct = max(0.0, min(100.0, pct))
-                if state_str == "SKIPPED":
-                    self.lbl_soak_timer.config(text="SKIPPED", fg="#495057")
-                    self.pb_soak["value"] = 0.0
-                elif state_str == "WAITING":
-                    self.lbl_soak_timer.config(text="WAITING", fg="#1864ab")
+                if state_str in ("SKIPPED", "WAITING", "RESET"):
+                    self.lbl_soak_timer.config(text="--:--", fg="#495057")
                     self.pb_soak["value"] = 0.0
                 elif state_str == "ACTIVE":
-                    self.lbl_soak_timer.config(text=mmss, fg="#5f3dc4")
+                    self.lbl_soak_timer.config(text=time_str, fg="#5f3dc4")
                     self.pb_soak["value"] = pct
                 elif state_str == "PAUSED":
-                    self.lbl_soak_timer.config(text=f"{mmss} (PAUSED)", fg="#d9480f")
+                    self.lbl_soak_timer.config(text=f"{time_str} (PAUSED)", fg="#d9480f")
                 elif state_str == "DONE":
-                    self.lbl_soak_timer.config(text="00:00 (DONE)", fg="#2b8a3e")
+                    self.lbl_soak_timer.config(text="00:00", fg="#2b8a3e")
                     self.pb_soak["value"] = 100.0
                     self._soak_done_flag = True
                 elif state_str == "PRE_SHORT":
-                    self.lbl_soak_timer.config(text=f"PRE-SHORT: {max(0.0, float(rem_sec)):.1f}s", fg="#d9480f")
+                    self.lbl_soak_timer.config(text=f"{max(0.0, float(rem_sec)):.1f}s", fg="#d9480f")
                     self.pb_soak["value"] = pct
                 elif state_str == "PRE_SHORT_PAUSED":
-                    self.lbl_soak_timer.config(text=f"PRE-SHORT: {max(0.0, float(rem_sec)):.1f}s (PAUSED)", fg="#d9480f")
+                    self.lbl_soak_timer.config(text=f"{max(0.0, float(rem_sec)):.1f}s (PAUSED)", fg="#d9480f")
                 elif state_str == "SHORT_ACTIVE":
-                    self.lbl_soak_timer.config(text="SHORT ACTIVE", fg="#e67700")
-                    self.pb_soak["value"] = 100.0
-                elif state_str == "RESET":
-                    self.lbl_soak_timer.config(text="--:--", fg="#495057")
-                    self.pb_soak["value"] = 0.0
+                    self.lbl_soak_timer.config(text=time_str, fg="#c92a2a")
+                    self.pb_soak["value"] = pct
+                elif state_str == "SHORT_PAUSED":
+                    self.lbl_soak_timer.config(text=f"{time_str} (PAUSED)", fg="#d9480f")
+                elif state_str == "RES_WARMUP":
+                    self.lbl_soak_timer.config(text=f"{max(0.0, float(rem_sec)):.1f}s", fg="#d9480f")
+                    self.pb_soak["value"] = pct
+                elif state_str == "RES_MEASURE":
+                    self.lbl_soak_timer.config(text=time_str, fg="#5f3dc4")
+                    self.pb_soak["value"] = pct
+                elif state_str == "RES_PAUSED":
+                    self.lbl_soak_timer.config(text=f"{time_str} (PAUSED)", fg="#d9480f")
             elif tag == "DATA":
                 el, tc, ta, vc, ia, extras, txt, bg, fg = payload
                 self.lbl_status.config(text=txt, bg=bg, fg=fg)
@@ -1748,6 +2016,9 @@ class CellShortGUI:
             elif tag == "DONE":
                 info = payload if isinstance(payload, dict) else {"verdict": str(payload)}
                 verdict = info.get("verdict", "COMPLETED")
+                fp_done = info.get("file_path")
+                if fp_done and os.path.isdir(os.path.dirname(fp_done)):
+                    self._last_log_dir = os.path.dirname(fp_done)
                 self.is_running = False
                 self.active_sim_hw = None
                 self.engine = None
@@ -1764,9 +2035,8 @@ class CellShortGUI:
                     bg="#d3f9d8" if ok else "#ffe3e3",
                     fg="#2b8a3e" if ok else "#c92a2a",
                 )
-                if not self._soak_done_flag:
-                    self.lbl_soak_timer.config(text="--:--", fg="#495057")
-                    self.pb_soak["value"] = 0.0
+                self.lbl_soak_timer.config(text="--:--", fg="#495057")
+                self.pb_soak["value"] = 0.0
                 force_redraw = True
                 self.root.after(100, lambda res=info: self._show_completion_popup(res))
 
@@ -1869,12 +2139,85 @@ class CellShortGUI:
         else:
             messagebox.showerror("Test Completed - FAIL", msg)
 
-    def on_close(self):
+    def _collect_persisted_settings(self):
+        return {
+            "use_chamber": bool(self.var_use_chamber.get()),
+            "chamber_gpib": self.var_ch_gpib.get().strip(),
+            "psu_profile": self.var_psu_profile.get(),
+            "psu_channel": str(self.var_psu_ch.get()),
+            "psu_gpib": self.var_psu_gpib.get().strip(),
+            "inj_psu_profile": self.var_inj_psu_profile.get(),
+            "inj_psu_channel": str(self.var_inj_psu_ch.get()),
+            "inj_psu_gpib": self.var_inj_psu_gpib.get().strip(),
+            "datalogger_profile": self.var_dl_profile.get(),
+            "gp10_ip": self.var_gp10_ip.get().strip(),
+            "gp10_port": self.var_gp10_port.get().strip(),
+            "auto_config_dl": bool(self.var_auto_cfg_gp10.get()),
+            "use_scope": bool(self.var_use_scope.get()),
+            "scope_profile": self.var_scope_profile.get(),
+            "scope_gpib": self.var_sc_gpib.get().strip(),
+            "core_channels": [dict(c) for c in self.gp10_core_channels],
+            "extra_channels": [dict(c) for c in self.gp10_extra_channels],
+            "operator": self.var_operator.get().strip(),
+            "return_chamber_ambient": bool(self.var_return_ambient.get()),
+            "log_dir": self.var_log_dir.get().strip(),
+        }
+
+    def _save_persisted_settings(self, path=None):
+        return config.save_app_settings(self._collect_persisted_settings(), path=path or self._settings_path)
+
+    def _load_persisted_settings(self, path=None):
+        data = config.load_app_settings(path=path or self._settings_path)
+        if not data:
+            return
+        str_map = [
+            ("chamber_gpib", self.var_ch_gpib),
+            ("psu_gpib", self.var_psu_gpib),
+            ("psu_channel", self.var_psu_ch),
+            ("inj_psu_gpib", self.var_inj_psu_gpib),
+            ("inj_psu_channel", self.var_inj_psu_ch),
+            ("gp10_ip", self.var_gp10_ip),
+            ("gp10_port", self.var_gp10_port),
+            ("scope_gpib", self.var_sc_gpib),
+            ("operator", self.var_operator),
+            ("log_dir", self.var_log_dir),
+        ]
+        for key, var in str_map:
+            if key in data and isinstance(data[key], str):
+                var.set(data[key])
+        if data.get("psu_profile") in config.PSU_PROFILES:
+            self.var_psu_profile.set(data["psu_profile"])
+        if data.get("inj_psu_profile") in config.PSU_PROFILES:
+            self.var_inj_psu_profile.set(data["inj_psu_profile"])
+        if "datalogger_profile" in data:
+            dl_p = data["datalogger_profile"]
+            self.var_dl_profile.set(dl_p if dl_p in config.DATALOGGER_PROFILES else config.DEFAULT_DATALOGGER_PROFILE)
+        if "scope_profile" in data:
+            sc_p = data["scope_profile"]
+            self.var_scope_profile.set(sc_p if sc_p in config.SCOPE_PROFILES else config.DEFAULT_SCOPE_PROFILE)
+        if isinstance(data.get("use_chamber"), bool):
+            self.var_use_chamber.set(data["use_chamber"])
+        if isinstance(data.get("auto_config_dl"), bool):
+            self.var_auto_cfg_gp10.set(data["auto_config_dl"])
+        if isinstance(data.get("use_scope"), bool):
+            self.var_use_scope.set(data["use_scope"])
+        if isinstance(data.get("return_chamber_ambient"), bool):
+            self.var_return_ambient.set(data["return_chamber_ambient"])
+        if isinstance(data.get("core_channels"), list) and len(data["core_channels"]) == len(config.DEFAULT_GP10_CORE_CHANNELS):
+            self.gp10_core_channels = [dict(c) for c in data["core_channels"] if isinstance(c, dict)]
+        if isinstance(data.get("extra_channels"), list):
+            self.gp10_extra_channels = [dict(c) for c in data["extra_channels"] if isinstance(c, dict)]
+        self._on_toggle_chamber()
+        self._on_toggle_scope()
+
+    def _on_close(self):
         if self.is_running:
-            if not messagebox.askyesno("Exit", "Test is currently running. Stop test and exit?"):
+            if not messagebox.askyesno(
+                "Abort Active Test and Exit?",
+                "A test is currently running. Closing will immediately turn OFF the PSU and abort the test. Abort and exit?",
+            ):
                 return
-            self.pause_event.clear()
-            self.stop_event.set()
+            self.on_stop()
             self.lbl_status.config(
                 text="SHUTTING DOWN SAFELY (MOSFET OFF & SAVING REPORT)...",
                 bg="#fff3bf", fg="#d9480f",
@@ -1902,7 +2245,12 @@ class CellShortGUI:
                     "CRITICAL SAFETY WARNING — MANUAL PSU CUTOFF REQUIRED",
                     "\n\n".join(critical_alerts),
                 )
+        self._save_persisted_settings()
         self.root.destroy()
+
+    def on_close(self):
+        """Backwards-compatible alias for _on_close()."""
+        return self._on_close()
 
 
 if __name__ == "__main__":

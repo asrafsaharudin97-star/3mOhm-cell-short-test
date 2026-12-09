@@ -48,6 +48,26 @@ class RealHardware:
         self.dl_driver = None
         self.core_channels = [dict(c) for c in config.DEFAULT_GP10_CORE_CHANNELS]
         self.extra_channels = [dict(c) for c in config.DEFAULT_GP10_EXTRA_CHANNELS]
+        self.beep_enabled = True
+        self.instrument_idns = {
+            "psu": "N/A",
+            "datalogger": "N/A",
+            "oscilloscope": "N/A",
+            "chamber": "N/A",
+        }
+
+    @staticmethod
+    def _safe_query_idn(inst, cmd="*IDN?"):
+        if inst is None:
+            return "N/A"
+        try:
+            resp = str(inst.query(cmd)).strip()
+            return resp if resp else "N/A"
+        except Exception:
+            return "N/A"
+
+    def get_instrument_idns(self):
+        return dict(self.instrument_idns)
 
     def set_gp10_channel_map(self, core_channels, extra_channels):
         self.core_channels = [dict(c) for c in core_channels]
@@ -58,6 +78,7 @@ class RealHardware:
             raise RuntimeError("Library 'pyvisa' not found. Please install it via: pip install pyvisa")
 
         self.rm = pyvisa.ResourceManager()
+        self.beep_enabled = not bool(cfg.get("hardware_dry_run", False))
 
         # 1. Espec PDL-3J Temperature Chamber (GPIB / USB / LAN / Serial - Optional)
         if use_chamber:
@@ -98,7 +119,7 @@ class RealHardware:
             self.inj_psu_driver = None
             self._inj_psu_shared = False
 
-        # 3. Lab Datalogger (LAN TCP/IP - Adapter for GP10/GP20, DX/FX1000, or Graphtec GL820/840)
+        # 3. Lab Datalogger (LAN TCP/IP - Adapter for Yokogawa GP10/GP20 or DX/FX1000)
         self.datalogger_profile = cfg.get("datalogger_profile") or config.DEFAULT_DATALOGGER_PROFILE
         self.gp10_ip = cfg["gp10_ip"]
         self.gp10_port = int(cfg["gp10_port"])
@@ -109,12 +130,19 @@ class RealHardware:
         # 4. Lab Oscilloscope (USB / GPIB / LAN - Optional)
         ch_label = "PDL-3J" if use_chamber else "Chamber Disabled"
         psu_label = f"{self.psu_profile} (Ch{self.psu_channel}){inj_label}"
+        self.instrument_idns = {
+            "psu": self._safe_query_idn(self.psu, "*IDN?"),
+            "datalogger": f"{self.datalogger_profile} ({self.gp10_ip}:{self.gp10_port})",
+            "oscilloscope": "N/A",
+            "chamber": self._safe_query_idn(self.chamber, "ROM?") if use_chamber else "N/A",
+        }
         if use_scope:
             self.scope_profile = cfg.get("scope_profile") or config.DEFAULT_SCOPE_PROFILE
             self.scope_driver = _create_scope_driver(self.scope_profile)
             self.scope = _open_visa_resource(self.rm, cfg["scope_gpib"], timeout_ms=5000)
             safe_visa_clear(self.scope)
-            idn = self.scope.query("*IDN?").strip()
+            idn = self._safe_query_idn(self.scope, "*IDN?")
+            self.instrument_idns["oscilloscope"] = idn
             return f"REAL EQUIPMENT CONNECTED | {ch_label}, {psu_label}, {self.datalogger_profile} | Scope: {idn}"
 
         return f"REAL EQUIPMENT CONNECTED | {ch_label}, {psu_label} & {self.datalogger_profile} ready."
@@ -164,9 +192,10 @@ class RealHardware:
         )
 
     def set_chamber_temp(self, target_c):
+        validated_c = config.validate_test_temp(target_c)
         if not self.chamber:
             return
-        self.chamber.write(f"TEMP,S{float(target_c):.1f}")
+        self.chamber.write(f"TEMP,S{validated_c:.1f}")
         self.chamber.write("MODE,CONSTANT")
 
     def stop_chamber(self):
@@ -283,7 +312,7 @@ class RealHardware:
 
     def beep(self):
         """Send a best-effort SCPI SYST:BEEP to the MOSFET PSU; never raises."""
-        if not self.psu:
+        if not self.beep_enabled or not self.psu:
             return
         try:
             self.psu.write("SYST:BEEP")

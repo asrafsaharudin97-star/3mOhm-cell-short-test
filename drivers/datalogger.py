@@ -3,7 +3,6 @@
 # Persistent TCP LAN Datalogger Adapters:
 #   - Yokogawa GP10/GP20 (4-digit, Port 34318)
 #   - Yokogawa DX/FX1000 (3-digit, Port 34318)
-#   - Graphtec GL820/GL840 (CHn, Port 8023)
 # =====================================================================
 import re
 import socket
@@ -235,57 +234,6 @@ class YokogawaDXFXDriver(_BaseYokogawaDriver):
     CH_DIGITS = 3
 
 
-class GraphtecGLDriver(_BaseTCPDatalogger):
-    """Adapter: Graphtec GL820 / GL840 (TCP 8023, CH1..CHn format)."""
-    PROFILE_NAME = "Graphtec GL820 / GL840"
-
-    @staticmethod
-    def normalize_ch(ch):
-        s = str(ch).strip().upper().replace("CH", "")
-        if s.isdigit():
-            return f"CH{int(s)}"
-        return f"CH{s}" if not str(ch).strip().upper().startswith("CH") else str(ch).strip().upper()
-
-    def _send_gl_cmd(self, cmd):
-        s = self._ensure_socket()
-        s.sendall((cmd + "\r\n").encode("ascii"))
-
-    def configure_channels(self, core_channels, extra_channels):
-        en_extras = [c for c in extra_channels if c.get("enabled", True)]
-        all_channels = list(core_channels) + en_extras
-        for ch_cfg in all_channels:
-            ch_str = self.normalize_ch(ch_cfg["ch"])
-            mode = str(ch_cfg["mode"]).strip().upper()
-            rng = str(ch_cfg["range"]).strip()
-            if mode == "TC":
-                self._send_gl_cmd(f":AMP:{ch_str}:INP TEMP")
-                self._send_gl_cmd(f":AMP:{ch_str}:SENS TC-{rng}")
-            else:
-                gl_rng = rng.upper().replace("MV", "mV")
-                self._send_gl_cmd(f":AMP:{ch_str}:INP DC")
-                self._send_gl_cmd(f":AMP:{ch_str}:RANG {gl_rng}")
-        return f"GRAPHTEC GL CONFIGURED ({self.ip}:{self.port}) -> 4 Primary + {len(en_extras)} Extra."
-
-    def read_channels(self, core_channels, extra_channels):
-        en_extras = [c for c in extra_channels if c.get("enabled", True)]
-        all_cfgs = list(core_channels) + en_extras
-        norm_map = {str(c["ch"]).strip(): self.normalize_ch(c["ch"]) for c in all_cfgs}
-
-        resp = self._send_query(b":MEAS:OUTP:ONE?\r\n", end_marker=b"\r\n").strip()
-        nums = re.findall(r"[-+]?\d*\.\d+(?:[eE][-+]?\d+)?|[-+]?\d+", resp)
-
-        values = {}
-        for raw_ch, ch_name in norm_map.items():
-            idx_m = re.findall(r"\d+", ch_name)
-            ch_idx = int(idx_m[0]) - 1 if idx_m else 0
-            if 0 <= ch_idx < len(nums):
-                values[raw_ch] = float(nums[ch_idx])
-
-        if len(values) < len(norm_map):
-            raise ValueError(f"Incomplete Graphtec GL reading ({len(values)}/{len(norm_map)} channels): '{resp}'")
-        return values
-
-
 def _create_datalogger_driver(profile_name, ip, port):
     prof = config.DATALOGGER_PROFILES.get(
         profile_name, config.DATALOGGER_PROFILES[config.DEFAULT_DATALOGGER_PROFILE]
@@ -293,6 +241,4 @@ def _create_datalogger_driver(profile_name, ip, port):
     drv_key = prof["driver"]
     if drv_key == "yokogawa_dxfx":
         return YokogawaDXFXDriver(ip, port)
-    if drv_key == "graphtec_gl":
-        return GraphtecGLDriver(ip, port)
     return YokogawaGPDriver(ip, port)

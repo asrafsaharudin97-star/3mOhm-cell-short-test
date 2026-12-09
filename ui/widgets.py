@@ -35,8 +35,9 @@ class ToolTip:
             return
         win = tk.Toplevel(self.widget)
         win.wm_overrideredirect(True)
+        tip_text = self.text() if callable(self.text) else self.text
         lbl = tk.Label(
-            win, text=self.text, justify=tk.LEFT, wraplength=280,
+            win, text=tip_text, justify=tk.LEFT, wraplength=320,
             bg="#fffbe6", fg="#212529", font=("Segoe UI", 8),
             relief=tk.SOLID, bd=1, padx=6, pady=4,
             highlightbackground="#868e96", highlightthickness=1

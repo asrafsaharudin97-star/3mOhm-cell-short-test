@@ -66,18 +66,7 @@ def _drain_yokogawa_banner(sock):
 
 
 def _identify_lan_datalogger(ip, port):
-    """Distinguish Yokogawa GP10/GP20 vs DX/FX1000 on port 34318, or Graphtec GL820/840 on port 8023."""
-    if int(port) == 8023:
-        try:
-            with socket.create_connection((ip, 8023), timeout=1.5) as s:
-                s.settimeout(1.5)
-                s.sendall(b"*IDN?\r\n")
-                resp = s.recv(512).decode("ascii", errors="ignore").strip()
-                info = resp if resp else f"Graphtec GL ({ip}:8023)"
-                return "Graphtec GL820 / GL840", info
-        except Exception:
-            return "Graphtec GL820 / GL840", f"Graphtec GL ({ip}:8023)"
-
+    """Distinguish Yokogawa GP10/GP20 vs DX/FX1000 on port 34318."""
     # Port 34318: probe 4-digit GP10/GP20 first, then 3-digit DX/FX1000
     try:
         with socket.create_connection((ip, 34318), timeout=1.5) as s:
@@ -103,8 +92,8 @@ def _identify_lan_datalogger(ip, port):
 def auto_detect_real_equipment(gp10_port=config.DEFAULT_GP10_PORT):
     """
     Scan ALL PyVISA resources (USB/USBTMC, GPIB, TCPIP/LAN, ASRL/Serial) for PSU,
-    Oscilloscope, and Chamber, and scan local /24 LAN subnet(s) on TCP ports
-    34318 (Yokogawa) and 8023 (Graphtec).
+    Oscilloscope, and Chamber, and scan local /24 LAN subnet(s) on TCP port
+    34318 (Yokogawa).
     """
     result = {
         "chamber": {"found": False, "address": "", "info": "Not Found"},
@@ -161,25 +150,10 @@ def auto_detect_real_equipment(gp10_port=config.DEFAULT_GP10_PORT):
                         idn_up = idn.upper()
                         matched_psu = _match_psu_profile(idn)
 
-                        if "MSO9104" in idn_up:
-                            prof = "Keysight Infiniium (MSO9104A)"
-                            result["scope"] = {"found": True, "address": res, "profile": prof, "tag": tag, "info": idn}
-                            logs.append(f"  Scope detected {tag}: {idn} @ {res}")
-                            identified = True
-                        elif ("MSO6104" in idn_up) or ("DSOX2024" in idn_up) or (
+                        if ("MSO6104" in idn_up) or ("DSOX2024" in idn_up) or (
                             ("MSO" in idn_up or "DSO" in idn_up) and ("KEYSIGHT" in idn_up or "AGILENT" in idn_up)
                         ):
                             prof = "Keysight InfiniiVision (MSO6104A / DSOX2024A)"
-                            result["scope"] = {"found": True, "address": res, "profile": prof, "tag": tag, "info": idn}
-                            logs.append(f"  Scope detected {tag}: {idn} @ {res}")
-                            identified = True
-                        elif ("RTO1024" in idn_up) or ("ROHDE" in idn_up and "RTO" in idn_up):
-                            prof = "Rohde & Schwarz (RTO1024)"
-                            result["scope"] = {"found": True, "address": res, "profile": prof, "tag": tag, "info": idn}
-                            logs.append(f"  Scope detected {tag}: {idn} @ {res}")
-                            identified = True
-                        elif ("WP950" in idn_up) or ("LECROY" in idn_up):
-                            prof = "Teledyne LeCroy (WP950)"
                             result["scope"] = {"found": True, "address": res, "profile": prof, "tag": tag, "info": idn}
                             logs.append(f"  Scope detected {tag}: {idn} @ {res}")
                             identified = True
@@ -248,15 +222,15 @@ def auto_detect_real_equipment(gp10_port=config.DEFAULT_GP10_PORT):
                 except Exception as exc:
                     logger.debug("VISA ResourceManager close suppressed exception: %s", exc)
 
-    # --- 2. LAN SCAN FOR YOKOGAWA (34318) & GRAPHTEC (8023) DATALOGGERS ---
+    # --- 2. LAN SCAN FOR YOKOGAWA (34318) DATALOGGERS ---
     subnets = _get_local_subnets()
     if not subnets:
         logs.append("  [LAN ] No local IPv4 /24 subnet detected for datalogger scan.")
     else:
-        scan_ports = [34318, 8023]
+        scan_ports = [34318]
         logs.append(
             f"  [LAN ] Scanning subnet(s) {', '.join(s + '.0/24' for s in subnets)} "
-            f"on TCP ports 34318 (Yokogawa) & 8023 (Graphtec)..."
+            f"on TCP port 34318 (Yokogawa)..."
         )
         candidates = [
             (f"{prefix}.{host}", port)
@@ -284,7 +258,7 @@ def auto_detect_real_equipment(gp10_port=config.DEFAULT_GP10_PORT):
             }
             logs.append(f"  [LAN ] Found {profile} -> {f_ip}:{f_port} ({info})")
         else:
-            logs.append("  [LAN ] No supported datalogger found on ports 34318 or 8023.")
+            logs.append("  [LAN ] No supported datalogger found on port 34318.")
 
     logs.append("AUTO-DETECT (REAL): Scan completed.")
     return result

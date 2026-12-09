@@ -748,6 +748,22 @@ class Test08PSUBeepNotification(unittest.TestCase):
         self.assertTrue(ok_off)
         self.assertNotIn("SYST:BEEP", written)
 
+        # Case 4: Hardware Dry-Run (beep_enabled=False) stays completely silent (no SYST:BEEP)
+        written.clear()
+        hw.psu = _FakePSU(fail_beep=False)
+        hw.beep_enabled = False
+        ok_dry = hw.set_mosfet_psu(12.0, 0.10, turn_on=True)
+        hw.beep()
+        self.assertTrue(ok_dry)
+        self.assertNotIn("SYST:BEEP", written)
+
+        # Case 5: winsound is strictly restricted to hardware_sim.py (never in real/engine/gui)
+        for py_path in _all_production_py_files():
+            if os.path.basename(py_path) == "hardware_sim.py":
+                continue
+            with open(py_path, "r", encoding="utf-8") as fh:
+                self.assertNotIn("winsound", fh.read(), f"Unexpected winsound in {py_path}")
+
     def test_periodic_beep_during_short_circuit_and_stops_on_off(self):
         # Verify SimulatedHardware has a safe no-op beep() and AutomationEngine invokes it periodically
         q = queue.Queue()
@@ -796,6 +812,16 @@ class Test08PSUBeepNotification(unittest.TestCase):
         sim_hw.set_mosfet_psu(0.0, 0.0, turn_on=False)
         self.assertFalse(sim_hw.mosfet_on)
         self.assertEqual(len(beep_states), count_before_off)
+
+        # Verify winsound.Beep errors are handled gracefully in non-blocking daemon thread
+        sim_hw_err = hardware_sim.SimulatedHardware()
+        sim_hw_err._silent_in_tests = False
+        fake_winsound = mock.MagicMock()
+        fake_winsound.Beep.side_effect = RuntimeError("speaker unavailable")
+        with mock.patch.object(hardware_sim, "winsound", fake_winsound):
+            sim_hw_err.beep()
+            time.sleep(0.05)
+        fake_winsound.Beep.assert_called_once_with(1200, 150)
 
     def test_pre_short_live_countdown_and_clean_abort(self):
         # 1) Normal PRE_SHORT countdown emits decreasing remaining_s and transitions to SHORT_ACTIVE
@@ -857,6 +883,834 @@ class Test08PSUBeepNotification(unittest.TestCase):
             if tag == "SOAK_TIMER":
                 states2.append(payload[2])
         self.assertIn("RESET", states2)
+
+    def test_unified_timer_card_and_all_phase_countdowns(self):
+        # 1) Verify main_gui.py uses "TIMER" header and has no "SOAK TIMER" GUI card label
+        with open(os.path.join(BASE_DIR, "main_gui.py"), "r", encoding="utf-8") as fh:
+            gui_src = fh.read()
+        self.assertIn('text="TIMER"', gui_src)
+        self.assertNotIn('text="SOAK TIMER"', gui_src)
+
+        # 2) Verify SOAKING, PRE_SHORT, and SHORT_CIRCUIT emit decreasing countdowns and RESET on completion
+        q = queue.Queue()
+        stop_ev = threading.Event()
+        eng = test_engine.AutomationEngine(q, stop_ev)
+        eng.hw = hardware_sim.SimulatedHardware()
+        params = {
+            "use_chamber": True,
+            "target_temp": 25.0,
+            "soak_min": 0.05,
+            "pre_short_delay_s": 2.5,
+            "short_duration_s": 12.0,
+            "mosfet_v": 12.0,
+            "auto_cutoff": True,
+            "fast_forward": True,
+            "use_scope": False,
+        }
+        eng.params = dict(params)
+
+        def _dummy_record(*_args, **_kwargs):
+            pass
+
+        eng._run_soaking(params, time.monotonic(), 25.0, 25.0, None, None, _dummy_record)
+        eng._run_pre_short(params, time.monotonic(), 4.2, None, None, _dummy_record)
+        eng._run_short_circuit(params, time.monotonic(), 25.0, "Scope", [], None, None, _dummy_record)
+
+        soak_rems = []
+        pre_rems = []
+        short_rems = []
+        last_state = None
+        while not q.empty():
+            tag, payload = q.get_nowait()
+            if tag == "SOAK_TIMER":
+                rem_s, _tot_s, st = payload
+                if st == "ACTIVE":
+                    soak_rems.append(rem_s)
+                elif st == "PRE_SHORT":
+                    pre_rems.append(rem_s)
+                elif st == "SHORT_ACTIVE":
+                    short_rems.append(rem_s)
+                last_state = st
+
+        self.assertTrue(len(soak_rems) >= 1)
+        self.assertTrue(len(pre_rems) >= 2 and pre_rems[0] > pre_rems[-1])
+        self.assertTrue(len(short_rems) >= 2 and short_rems[0] > short_rems[-1])
+        self.assertEqual(last_state, "RESET")
+
+
+class Test09CustomTemperatureSafety(unittest.TestCase):
+    def test_presets_valid_custom_and_out_of_range_guards(self):
+        import hardware_real
+
+        # 1) All 4 presets remain intact and valid
+        self.assertEqual(set(config.TEMP_PRESETS.values()), {60.0, 23.0, -20.0, -17.0})
+        for preset_val in config.TEMP_PRESETS.values():
+            self.assertEqual(config.validate_test_temp(preset_val), preset_val)
+
+        # 2) Valid custom temperatures including exact boundaries (-40, 0, 25.5, 80)
+        sim_hw = hardware_sim.SimulatedHardware()
+        real_hw = hardware_real.RealHardware()
+        written_cmds = []
+
+        class _FakeChamber:
+            def write(self, cmd):
+                written_cmds.append(cmd)
+
+        real_hw.chamber = _FakeChamber()
+        for raw, expected in [("-40", -40.0), ("0", 0.0), ("25.5", 25.5), ("80", 80.0)]:
+            self.assertEqual(config.validate_test_temp(raw), expected)
+            sim_hw.set_chamber_temp(raw)
+            self.assertEqual(sim_hw.target_temp, expected)
+            written_cmds.clear()
+            real_hw.set_chamber_temp(raw)
+            self.assertIn(f"TEMP,S{expected:.1f}", written_cmds)
+            self.assertIn("MODE,CONSTANT", written_cmds)
+
+        # Filename-safe tags
+        self.assertEqual(config.format_temp_tag(60.0), "60C")
+        self.assertEqual(config.format_temp_tag(-35.0), "-35C")
+        self.assertEqual(config.format_temp_tag(25.5), "25p5C")
+
+        # 3) Out-of-range and invalid strings rejected by validator, chamber drivers, and engine
+        eng = test_engine.AutomationEngine(queue.Queue(), threading.Event())
+        for bad in ("-40.1", "-50", "80.1", "100", "", "abc", "nan", "inf", -40.1, 80.1):
+            with self.assertRaises(ValueError):
+                config.validate_test_temp(bad)
+            written_cmds.clear()
+            with self.assertRaises(ValueError):
+                real_hw.set_chamber_temp(bad)
+            self.assertEqual(written_cmds, [])
+            with self.assertRaises(ValueError):
+                sim_hw.set_chamber_temp(bad)
+            with self.assertRaises(ValueError):
+                eng.update_params({"target_temp": bad})
+
+    def test_gui_custom_temp_dropdown_visibility_locking_and_validation(self):
+        import tkinter as tk
+        import main_gui
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            app = main_gui.CellShortGUI(root)
+            vals = list(app.cmb_temp_preset["values"])
+            self.assertIn(config.TEMP_PRESET_CUSTOM, vals)
+            for k in config.TEMP_PRESETS.keys():
+                self.assertIn(k, vals)
+
+            # Hidden & disabled when a preset is selected
+            self.assertEqual(app.frm_custom_temp.winfo_manager(), "")
+            self.assertEqual(str(app.ent_custom_temp.cget("state")), "disabled")
+
+            # Selecting Custom shows and enables the entry
+            app.var_temp_preset.set(config.TEMP_PRESET_CUSTOM)
+            app._on_temp_preset_changed()
+            self.assertEqual(app.frm_custom_temp.winfo_manager(), "grid")
+            self.assertEqual(str(app.ent_custom_temp.cget("state")), "normal")
+
+            # Locking during test (RUNNING -> PAUSED -> RESUMED -> IDLE) keeps Test Temp & Custom Temp disabled
+            app.is_running = True
+            app._set_test_params_state(False)
+            self.assertEqual(str(app.cmb_temp_preset.cget("state")), "disabled")
+            self.assertEqual(str(app.ent_custom_temp.cget("state")), "disabled")
+
+            # PAUSED: other params unlock, but Test Temp & Custom Temp MUST remain disabled
+            app.on_pause_resume()
+            self.assertTrue(app.pause_event.is_set())
+            self.assertEqual(str(app.cmb_temp_preset.cget("state")), "disabled")
+            self.assertEqual(str(app.ent_custom_temp.cget("state")), "disabled")
+
+            # RESUMED: still disabled
+            app.on_pause_resume()
+            self.assertFalse(app.pause_event.is_set())
+            self.assertEqual(str(app.cmb_temp_preset.cget("state")), "disabled")
+            self.assertEqual(str(app.ent_custom_temp.cget("state")), "disabled")
+
+            # IDLE: re-enabled cleanly
+            app.is_running = False
+            app._set_test_params_state(True)
+            self.assertEqual(str(app.cmb_temp_preset.cget("state")), "readonly")
+            self.assertEqual(str(app.ent_custom_temp.cget("state")), "normal")
+
+            # Valid custom temp resolves cleanly
+            app.var_custom_temp.set("25.5")
+            parsed = app._read_and_validate_test_params()
+            self.assertIsNotNone(parsed)
+            self.assertEqual(parsed["target_temp"], 25.5)
+
+            # Out-of-range and invalid custom temps trigger showerror and return None
+            with mock.patch.object(main_gui.messagebox, "showerror") as mock_err:
+                for bad in ("-40.1", "80.1", "", "abc", "nan"):
+                    app.var_custom_temp.set(bad)
+                    self.assertIsNone(app._read_and_validate_test_params())
+                self.assertEqual(mock_err.call_count, 5)
+        finally:
+            root.destroy()
+
+
+class Test10ShortDurationConfig(unittest.TestCase):
+    def test_default_valid_and_invalid_short_durations(self):
+        # 1) Default is 2.0 min (120.0 s)
+        self.assertEqual(config.DEFAULT_SHORT_DURATION_MIN, 2.0)
+        self.assertEqual(config.DEFAULT_SHORT_DURATION_S, 120.0)
+        self.assertEqual(config.MIN_SHORT_DURATION_MIN, 0.1)
+        self.assertEqual(config.MAX_SHORT_DURATION_MIN, 120.0)
+
+        # 2) Valid custom durations accepted
+        for raw, expected_min in [("0.1", 0.1), ("0.5", 0.5), ("5", 5.0), ("120", 120.0)]:
+            self.assertEqual(config.validate_short_duration_min(raw), expected_min)
+
+        # 3) Invalid inputs rejected by validator and engine
+        eng = test_engine.AutomationEngine(queue.Queue(), threading.Event())
+        for bad in ("0", "-1", "120.1", "", "abc", "nan", "inf", 0.0, -0.5, 121.0):
+            with self.assertRaises(ValueError):
+                config.validate_short_duration_min(bad)
+            with self.assertRaises(ValueError):
+                eng.update_params({"short_duration_min": bad})
+
+        # 4) Drives _run_short_circuit countdown accurately for custom duration (0.2 min = 12s)
+        q = queue.Queue()
+        eng2 = test_engine.AutomationEngine(q, threading.Event())
+        eng2.hw = hardware_sim.SimulatedHardware()
+        params = {
+            "mosfet_v": 12.0,
+            "short_duration_min": 0.2,
+            "short_duration_s": 12.0,
+            "fast_forward": True,
+            "use_scope": False,
+            "auto_cutoff": True,
+        }
+        eng2.params = dict(params)
+        eng2._run_short_circuit(params, time.monotonic(), 23.0, "Scope", [], None, None, lambda *_a, **_k: None)
+        short_totals = []
+        short_rems = []
+        while not q.empty():
+            tag, payload = q.get_nowait()
+            if tag == "SOAK_TIMER" and payload[2] == "SHORT_ACTIVE":
+                short_rems.append(payload[0])
+                short_totals.append(payload[1])
+        self.assertTrue(len(short_rems) >= 2 and short_rems[0] > short_rems[-1])
+        self.assertTrue(all(abs(t - 12.0) < 1e-6 for t in short_totals))
+
+    def test_gui_short_duration_default_locking_validation_and_timer_format(self):
+        import tkinter as tk
+        import main_gui
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            app = main_gui.CellShortGUI(root)
+            self.assertEqual(app.var_short_dur.get(), "2")
+
+            # Valid custom duration (0.5 min -> 30.0 s)
+            app.var_short_dur.set("0.5")
+            parsed = app._read_and_validate_test_params()
+            self.assertIsNotNone(parsed)
+            self.assertEqual(parsed["short_duration_min"], 0.5)
+            self.assertEqual(parsed["short_duration_s"], 30.0)
+
+            # Locked when running, disabled in VERIFY RESISTANCE mode
+            app._set_test_params_state(False)
+            self.assertEqual(str(app.ent_short_dur.cget("state")), "disabled")
+            app._set_test_params_state(True)
+            self.assertEqual(str(app.ent_short_dur.cget("state")), "normal")
+            app.var_mode.set(config.MODE_VERIFY_RES_REAL)
+            app._on_mode_changed()
+            self.assertEqual(str(app.ent_short_dur.cget("state")), "disabled")
+            app.var_mode.set(config.MODE_REAL_TEST)
+            app._on_mode_changed()
+            self.assertEqual(str(app.ent_short_dur.cget("state")), "normal")
+
+            # Invalid inputs show error and block start
+            with mock.patch.object(main_gui.messagebox, "showerror") as mock_err:
+                for bad in ("0", "-1", "120.1", "", "abc"):
+                    app.var_short_dur.set(bad)
+                    self.assertIsNone(app._read_and_validate_test_params())
+                self.assertEqual(mock_err.call_count, 5)
+
+            # Unified TIMER formats >= 60 min as HH:MM:SS and < 60 min as MM:SS
+            app.msg_queue.put(("SOAK_TIMER", (3665.0, 7200.0, "SHORT_ACTIVE")))
+            app._poll_queue()
+            self.assertEqual(app.lbl_soak_timer.cget("text"), "01:01:05")
+            app.msg_queue.put(("SOAK_TIMER", (95.0, 120.0, "SHORT_ACTIVE")))
+            app._poll_queue()
+            self.assertEqual(app.lbl_soak_timer.cget("text"), "01:35")
+        finally:
+            root.destroy()
+
+
+class Test11CommLossWatchdog(unittest.TestCase):
+    def test_three_consecutive_read_failures_abort_and_turn_mosfet_off(self):
+        self.assertEqual(config.MAX_CONSECUTIVE_COMM_ERRORS, 3)
+
+        # 1) 3 consecutive datalogger read failures during SHORT_CIRCUIT -> MOSFET forced OFF & CRITICAL abort
+        q = queue.Queue()
+        eng = test_engine.AutomationEngine(q, threading.Event())
+        sim_hw = hardware_sim.SimulatedHardware()
+        eng.hw = sim_hw
+
+        def _always_fail(*_args, **_kwargs):
+            raise ConnectionError("Datalogger TCP socket disconnected")
+
+        sim_hw.read_gp10_data = _always_fail
+        params = {
+            "mosfet_v": 12.0,
+            "short_duration_min": 0.2,
+            "short_duration_s": 12.0,
+            "fast_forward": True,
+            "use_scope": False,
+            "auto_cutoff": True,
+        }
+        eng.params = dict(params)
+        verdict, _vmin, _ipeak = eng._run_short_circuit(
+            params, time.monotonic(), 23.0, "Scope", [], None, None, lambda *_a, **_k: None
+        )
+
+        self.assertFalse(sim_hw.mosfet_on)
+        self.assertIn("COMM-LOSS", verdict.upper())
+        logs = []
+        timer_states = []
+        while not q.empty():
+            tag, payload = q.get_nowait()
+            if tag == "LOG":
+                logs.append(payload)
+            elif tag == "SOAK_TIMER":
+                timer_states.append(payload[2])
+        self.assertTrue(any("CRITICAL SAFETY ABORT" in m for m in logs))
+        self.assertEqual(timer_states[-1], "RESET")
+
+        # 2) 2 transient failures followed by successful reads -> counter resets and test completes normally
+        q2 = queue.Queue()
+        eng2 = test_engine.AutomationEngine(q2, threading.Event())
+        sim_hw2 = hardware_sim.SimulatedHardware()
+        eng2.hw = sim_hw2
+        orig_read = sim_hw2.read_gp10_data
+        calls = [0]
+
+        def _flaky_read(*args, **kwargs):
+            calls[0] += 1
+            if calls[0] in (1, 2):
+                raise TimeoutError("Transient datalogger timeout")
+            return orig_read(*args, **kwargs)
+
+        sim_hw2.read_gp10_data = _flaky_read
+        eng2.params = dict(params)
+        verdict2, _v2, _i2 = eng2._run_short_circuit(
+            params, time.monotonic(), 23.0, "Scope", [], None, None, lambda *_a, **_k: None
+        )
+        self.assertIn("PASS", verdict2.upper())
+
+
+class Test12SafeWindowClose(unittest.TestCase):
+    def test_on_close_blocks_accidental_exit_and_triggers_safe_stop_on_confirm(self):
+        import tkinter as tk
+        import main_gui
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            app = main_gui.CellShortGUI(root)
+            destroyed = []
+            orig_destroy = root.destroy
+            root.destroy = lambda: destroyed.append(True)
+
+            # 1) Active test + user clicks No -> cancel close, keep running
+            app.is_running = True
+            app.stop_event.clear()
+            with mock.patch.object(main_gui.messagebox, "askyesno", return_value=False) as mock_ask:
+                app._on_close()
+            mock_ask.assert_called_once()
+            self.assertFalse(app.stop_event.is_set())
+            self.assertEqual(destroyed, [])
+
+            # 2) Active test + user clicks Yes -> trigger safe stop, join worker, destroy window
+            worker_done = threading.Event()
+            worker = threading.Thread(target=lambda: (app.stop_event.wait(timeout=2.0), worker_done.set()), daemon=True)
+            worker.start()
+            app.worker_thread = worker
+            with mock.patch.object(main_gui.messagebox, "askyesno", return_value=True) as mock_ask2:
+                app._on_close()
+            mock_ask2.assert_called_once()
+            self.assertTrue(app.stop_event.is_set())
+            self.assertTrue(worker_done.is_set())
+            self.assertEqual(destroyed, [True])
+
+            # 3) Idle (not running) -> closes directly without prompt
+            destroyed.clear()
+            app.is_running = False
+            with mock.patch.object(main_gui.messagebox, "askyesno") as mock_ask3:
+                app._on_close()
+            mock_ask3.assert_not_called()
+            self.assertEqual(destroyed, [True])
+        finally:
+            orig_destroy()
+
+
+class Test13ReturnChamberAmbient(unittest.TestCase):
+    def test_post_test_return_chamber_to_23c_when_enabled_and_skipped_when_disabled(self):
+        import tkinter as tk
+        import main_gui
+
+        # 1) GUI checkbox defaults to unchecked and disables when running or chamber disabled
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            app = main_gui.CellShortGUI(root)
+            self.assertFalse(app.var_return_ambient.get())
+            self.assertEqual(str(app.chk_return_ambient.cget("state")), "normal")
+            app._set_test_params_state(False)
+            self.assertEqual(str(app.chk_return_ambient.cget("state")), "disabled")
+            app._set_test_params_state(True)
+            app.var_use_chamber.set(False)
+            app._on_toggle_chamber()
+            self.assertEqual(str(app.chk_return_ambient.cget("state")), "disabled")
+        finally:
+            root.destroy()
+
+        # 2) Engine commands 23.0°C after completion ONLY when return_chamber_ambient=True
+        for enabled_flag in (True, False):
+            tmp_dir = tempfile.mkdtemp(prefix="cell_short_amb_")
+            try:
+                q = queue.Queue()
+                eng = test_engine.AutomationEngine(q, threading.Event())
+                params = {
+                    "mode": config.MODE_SIMULATION,
+                    "sample_id": "AMB_TEST",
+                    "log_dir": tmp_dir,
+                    "target_temp": 60.0,
+                    "soak_min": 0.0,
+                    "mosfet_v": 12.0,
+                    "shunt_ratio": 10.0,
+                    "pre_short_delay_s": 0.0,
+                    "short_duration_min": 0.2,
+                    "short_duration_s": 12.0,
+                    "use_chamber": True,
+                    "use_scope": False,
+                    "fast_forward": True,
+                    "auto_cutoff": True,
+                    "return_chamber_ambient": enabled_flag,
+                    "chamber_gpib": config.DEFAULT_CHAMBER_GPIB,
+                    "psu_gpib": config.DEFAULT_PSU_GPIB,
+                    "gp10_ip": config.DEFAULT_GP10_IP,
+                    "gp10_port": config.DEFAULT_GP10_PORT,
+                    "scope_gpib": config.DEFAULT_SCOPE_GPIB,
+                    "core_channels": [dict(c) for c in config.DEFAULT_GP10_CORE_CHANNELS],
+                    "extra_channels": [],
+                }
+                eng.run_sequence(params)
+                logs = []
+                while not q.empty():
+                    tag, payload = q.get_nowait()
+                    if tag == "LOG":
+                        logs.append(payload)
+                if enabled_flag:
+                    self.assertEqual(eng.hw.target_temp, 23.0)
+                    self.assertTrue(any("Returning chamber to ambient (23.0°C)..." in m for m in logs))
+                else:
+                    self.assertEqual(eng.hw.target_temp, 60.0)
+                    self.assertFalse(any("Returning chamber to ambient (23.0°C)..." in m for m in logs))
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+class Test14TraceabilityMetadata(unittest.TestCase):
+    def test_traceability_fields_and_idns_written_to_excel_summary(self):
+        import tkinter as tk
+        import openpyxl
+        import main_gui
+
+        # 1) GUI fields exist and lock while running
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            app = main_gui.CellShortGUI(root)
+            for w in (app.ent_operator, app.ent_cell_model, app.ent_remarks):
+                self.assertEqual(str(w.cget("state")), "normal")
+            app._set_setup_sections_state(False)
+            for w in (app.ent_operator, app.ent_cell_model, app.ent_remarks):
+                self.assertEqual(str(w.cget("state")), "disabled")
+            app._set_setup_sections_state(True)
+            for w in (app.ent_operator, app.ent_cell_model, app.ent_remarks):
+                self.assertEqual(str(w.cget("state")), "normal")
+        finally:
+            root.destroy()
+
+        # 2) Traceability metadata & *IDN? written cleanly into Excel Summary sheet
+        tmp_dir = tempfile.mkdtemp(prefix="cell_short_trace_")
+        try:
+            q = queue.Queue()
+            eng = test_engine.AutomationEngine(q, threading.Event())
+            params = {
+                "mode": config.MODE_SIMULATION,
+                "sample_id": "TRACE_01",
+                "operator": "Ali",
+                "cell_model": "INR18650-25R",
+                "remarks": "Batch A verification",
+                "log_dir": tmp_dir,
+                "target_temp": 23.0,
+                "soak_min": 0.0,
+                "mosfet_v": 12.0,
+                "shunt_ratio": 10.0,
+                "pre_short_delay_s": 0.0,
+                "short_duration_min": 0.2,
+                "short_duration_s": 12.0,
+                "use_chamber": True,
+                "use_scope": False,
+                "fast_forward": True,
+                "auto_cutoff": True,
+                "chamber_gpib": config.DEFAULT_CHAMBER_GPIB,
+                "psu_gpib": config.DEFAULT_PSU_GPIB,
+                "gp10_ip": config.DEFAULT_GP10_IP,
+                "gp10_port": config.DEFAULT_GP10_PORT,
+                "scope_gpib": config.DEFAULT_SCOPE_GPIB,
+                "core_channels": [dict(c) for c in config.DEFAULT_GP10_CORE_CHANNELS],
+                "extra_channels": [],
+            }
+            eng.run_sequence(params)
+            done_info = None
+            while not q.empty():
+                tag, payload = q.get_nowait()
+                if tag == "DONE":
+                    done_info = payload
+            self.assertIsNotNone(done_info)
+            xlsx_path = done_info["file_path"]
+            self.assertTrue(os.path.exists(xlsx_path))
+
+            wb = openpyxl.load_workbook(xlsx_path, data_only=True)
+            ws = wb["Summary"]
+            kv = {ws.cell(r, 1).value: ws.cell(r, 2).value for r in range(1, ws.max_row + 1)}
+
+            # Verify all Value cells in Summary have explicit horizontal="left" and wrap_text=True
+            for r in range(4, ws.max_row + 1):
+                val_cell = ws.cell(r, 2)
+                if val_cell.value is not None:
+                    self.assertEqual(val_cell.alignment.horizontal, "left", f"Row {r} not left-aligned")
+                    self.assertTrue(val_cell.alignment.wrap_text, f"Row {r} wrap_text not enabled")
+            wb.close()
+
+            self.assertEqual(kv.get("Operator"), "Ali")
+            self.assertEqual(kv.get("Battery/Cell Model"), "INR18650-25R")
+            self.assertEqual(kv.get("Remarks"), "Batch A verification")
+            self.assertEqual(kv.get("PSU *IDN?"), "Simulated MOSFET PSU")
+            self.assertEqual(kv.get("Datalogger *IDN?"), "Simulated Datalogger")
+            self.assertEqual(kv.get("Oscilloscope *IDN?"), "N/A")
+            self.assertEqual(kv.get("Chamber *IDN?"), "Simulated Chamber PDL-3J")
+            self.assertIn("Final Verdict", kv)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+class Test15SettingsPersistence(unittest.TestCase):
+    def test_settings_roundtrip_corrupt_fallback_and_no_admin_persistence(self):
+        import tkinter as tk
+        import main_gui
+
+        tmp_dir = tempfile.mkdtemp(prefix="cell_short_cfg_")
+        cfg_path = os.path.join(tmp_dir, "settings.json")
+        try:
+            # 1) Save/load round-trip with Admin/Dry-Run keys stripped
+            payload = {
+                "chamber_gpib": "GPIB0::9::INSTR",
+                "psu_gpib": "GPIB0::12::INSTR",
+                "gp10_ip": "192.168.10.55",
+                "use_chamber": False,
+                "use_scope": True,
+                "operator": "Siti",
+                "return_chamber_ambient": True,
+                "is_admin_unlocked": True,
+                "admin_bypass": True,
+                "mode": config.MODE_HW_DRY_RUN,
+                "hardware_dry_run": True,
+            }
+            self.assertTrue(config.save_app_settings(payload, path=cfg_path))
+            loaded = config.load_app_settings(path=cfg_path)
+            self.assertEqual(loaded["chamber_gpib"], "GPIB0::9::INSTR")
+            self.assertEqual(loaded["psu_gpib"], "GPIB0::12::INSTR")
+            self.assertEqual(loaded["gp10_ip"], "192.168.10.55")
+            self.assertFalse(loaded["use_chamber"])
+            self.assertTrue(loaded["use_scope"])
+            self.assertEqual(loaded["operator"], "Siti")
+            self.assertTrue(loaded["return_chamber_ambient"])
+            # Admin & Dry-Run state must NEVER be persisted
+            for forbidden in ("is_admin_unlocked", "admin_bypass", "mode", "hardware_dry_run"):
+                self.assertNotIn(forbidden, loaded)
+
+            # 2) Corrupted JSON falls back cleanly to {} (Type J default preserved)
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                fh.write("{corrupted json!!!")
+            self.assertEqual(config.load_app_settings(path=cfg_path), {})
+
+            # 3) GUI save/load round-trip keeps Admin logged out and preserves Type J default
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = main_gui.CellShortGUI(root)
+                app._settings_path = cfg_path
+                app.var_gp10_ip.set("10.0.0.42")
+                app.var_operator.set("Farah")
+                app.var_return_ambient.set(True)
+                self.assertTrue(app._save_persisted_settings())
+
+                app.var_gp10_ip.set("0.0.0.0")
+                app.var_operator.set("")
+                app.var_return_ambient.set(False)
+                app._load_persisted_settings()
+                self.assertEqual(app.var_gp10_ip.get(), "10.0.0.42")
+                self.assertEqual(app.var_operator.get(), "Farah")
+                self.assertTrue(app.var_return_ambient.get())
+                self.assertFalse(app.is_admin_unlocked)
+                self.assertEqual(app.gp10_core_channels[0]["range"], config.DEFAULT_TC_TYPE)
+            finally:
+                root.destroy()
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+class Test16OpenLogsFolder(unittest.TestCase):
+    def test_open_logs_folder_resolves_base_and_recent_subfolder_and_stays_enabled(self):
+        import tkinter as tk
+        import main_gui
+
+        tmp_dir = tempfile.mkdtemp(prefix="cell_short_logs_")
+        sub_dir = os.path.join(tmp_dir, "simulation")
+        os.makedirs(sub_dir, exist_ok=True)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            app = main_gui.CellShortGUI(root)
+            app.var_log_dir.set(tmp_dir)
+            app._last_log_dir = None
+
+            # Stays enabled even when setup & test params are locked during active test
+            app._set_setup_sections_state(False)
+            app._set_test_params_state(False)
+            self.assertEqual(str(app.btn_open_logs.cget("state")), "normal")
+
+            # Verify compact Admin & Test Chamber labels and Help / Guide tab beside About
+            self.assertIn(config.APP_VERSION, root.title())
+            self.assertTrue(os.path.isfile(os.path.join(BASE_DIR, "app.ico")))
+            self.assertEqual(app.btn_admin_auth.cget("text"), "🔒 Admin")
+            self.assertEqual(app.btn_test_chamber.cget("text"), "🌡 Test Chamber")
+            tab_texts = [app.notebook.tab(t, "text").strip() for t in app.notebook.tabs()]
+            self.assertIn("About", tab_texts)
+            self.assertIn("Help / Guide", tab_texts)
+            self.assertEqual(tab_texts.index("Help / Guide"), tab_texts.index("About") + 1)
+
+            # Selecting Help / Guide switches to the embedded tab with NO Toplevel popup
+            toplevels_before = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+            app.notebook.select(app.tab_help)
+            root.update()
+            toplevels_after = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+            self.assertEqual(app.notebook.select(), str(app.tab_help))
+            self.assertEqual(len(toplevels_after), len(toplevels_before))
+            self.assertEqual(str(app.txt_help_guide.cget("state")), "disabled")
+            guide_content = app.txt_help_guide.get("1.0", tk.END)
+            self.assertIn("-40°C to 80°C", guide_content)
+            self.assertIn("TIMER", guide_content)
+
+            # Opens base test_logs directory when no recent run subfolder is set
+            with mock.patch.object(main_gui.os, "startfile", create=True) as mock_open:
+                app.on_open_logs_folder()
+                mock_open.assert_called_once_with(tmp_dir)
+
+            # Opens most recent run's subfolder when available
+            app._last_log_dir = sub_dir
+            with mock.patch.object(main_gui.os, "startfile", create=True) as mock_open2:
+                app.on_open_logs_folder()
+                mock_open2.assert_called_once_with(sub_dir)
+
+            # No separate preview label; updating var_log_dir keeps entry scrolled to end and tooltip synced
+            self.assertFalse(hasattr(app, "lbl_log_dir_preview"))
+            long_path = os.path.join(tmp_dir, "very_long_nested_directory_name_for_traceability", "test_logs")
+            app.var_log_dir.set(long_path)
+            root.update()
+            self.assertIn(os.path.abspath(long_path), app._log_dir_tooltip.text())
+            self.assertGreater(app.ent_log_dir.xview()[0], 0.0)
+            self.assertAlmostEqual(app.ent_log_dir.xview()[1], 1.0, places=3)
+        finally:
+            root.destroy()
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+class Test17RemovedUnusedModels(unittest.TestCase):
+    def test_removed_models_absent_and_settings_fallback_graceful(self):
+        import tkinter as tk
+        import main_gui
+
+        removed_tokens = (
+            "MSO9104A", "Infiniium", "Rohde", "RTO1024",
+            "LeCroy", "WP950", "Graphtec", "GL820", "GL840", "8023",
+        )
+        for py_path in _all_production_py_files():
+            with open(py_path, "r", encoding="utf-8") as fh:
+                src = fh.read()
+            for tok in removed_tokens:
+                self.assertNotIn(tok, src, f"Removed model token '{tok}' still present in {py_path}")
+
+        # Stale settings.json with removed model names falls back cleanly to defaults
+        tmp_dir = tempfile.mkdtemp(prefix="cell_short_stale_")
+        cfg_path = os.path.join(tmp_dir, "settings.json")
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            config.save_app_settings(
+                {
+                    "datalogger_profile": "Graphtec GL820 / GL840",
+                    "scope_profile": "Rohde & Schwarz (RTO1024)",
+                },
+                path=cfg_path,
+            )
+            app = main_gui.CellShortGUI(root)
+            app._settings_path = cfg_path
+            app._load_persisted_settings()
+            self.assertEqual(app.var_dl_profile.get(), config.DEFAULT_DATALOGGER_PROFILE)
+            self.assertEqual(app.var_scope_profile.get(), config.DEFAULT_SCOPE_PROFILE)
+        finally:
+            root.destroy()
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+class Test18EarlyCurrentDropFailCriterion(unittest.TestCase):
+    def test_early_current_drop_pass_fail_excel_and_dry_run_exemption(self):
+        import openpyxl
+
+        # 1) Normal sustained current past 3.0s -> PASS
+        q_ok = queue.Queue()
+        eng_ok = test_engine.AutomationEngine(q_ok, threading.Event())
+        eng_ok.hw = hardware_sim.SimulatedHardware()
+        t_seq = [100.0, 100.5, 101.5, 103.5, 106.5]
+        t_iter = iter(t_seq)
+        t_last = [100.0]
+
+        def _clk_ok():
+            try:
+                t_last[0] = next(t_iter)
+            except StopIteration:
+                t_last[0] += 1.0
+            return t_last[0]
+
+        eng_ok.hw.read_gp10_data = lambda *_a, **_k: (30.0, 23.0, 2.5, 10.0, 100.0, {})
+        params_base = {
+            "mode": config.MODE_SIMULATION,
+            "mosfet_v": 12.0,
+            "short_duration_min": 0.1,
+            "short_duration_s": 6.0,
+            "fast_forward": False,
+            "use_scope": False,
+            "auto_cutoff": True,
+        }
+        eng_ok.params = dict(params_base)
+        with mock.patch.object(test_engine.time, "monotonic", side_effect=_clk_ok), \
+             mock.patch.object(eng_ok.stop_event, "wait", return_value=False):
+            verdict_ok, _, _ = eng_ok._run_short_circuit(
+                params_base, 100.0, 23.0, "Scope", [], None, None, lambda *_a, **_k: None
+            )
+        self.assertIn("PASS", verdict_ok.upper())
+
+        # 2) Sudden current collapse (120A -> 0.5A at 1.5s) -> FAIL (SUDDEN CURRENT DROP < 3s) + Excel Summary
+        tmp_dir = tempfile.mkdtemp(prefix="cell_short_drop_")
+        try:
+            q_fail = queue.Queue()
+            eng_fail = test_engine.AutomationEngine(q_fail, threading.Event())
+            samples = iter([
+                (25.0, 23.0, 4.1, 0.0, 0.0, {}),     # initial OCV
+                (30.0, 23.0, 2.0, 12.0, 120.0, {}),  # t=0.5s: 120A peak
+                (30.0, 23.0, 4.0, 0.05, 0.5, {}),    # t=1.5s: sudden drop to 0.5A (< 3.0s)
+                (30.0, 23.0, 4.0, 0.05, 0.5, {}),    # t=6.5s: end
+            ])
+            last_s = [(30.0, 23.0, 4.0, 0.05, 0.5, {})]
+
+            def _read_collapse(*_a, **_k):
+                try:
+                    last_s[0] = next(samples)
+                except StopIteration:
+                    pass
+                return last_s[0]
+
+            # Controlled monotonic clock for run_sequence: t0=100, short_t0=100, reads at +0.5, +1.5, +6.5
+            clk_vals = iter([100.0, 100.0, 100.0, 100.0, 100.5, 100.5, 100.5, 101.5, 101.5, 101.5, 106.5, 106.5, 106.5])
+            clk_last = [100.0]
+
+            def _clk_fail():
+                try:
+                    clk_last[0] = next(clk_vals)
+                except StopIteration:
+                    clk_last[0] += 1.0
+                return clk_last[0]
+
+            full_params = {
+                "mode": config.MODE_SIMULATION,
+                "sample_id": "DROP_01",
+                "log_dir": tmp_dir,
+                "target_temp": 23.0,
+                "soak_min": 0.0,
+                "mosfet_v": 12.0,
+                "shunt_ratio": 10.0,
+                "pre_short_delay_s": 0.0,
+                "short_duration_min": 0.1,
+                "short_duration_s": 6.0,
+                "use_chamber": False,
+                "use_scope": False,
+                "fast_forward": False,
+                "auto_cutoff": True,
+                "chamber_gpib": config.DEFAULT_CHAMBER_GPIB,
+                "psu_gpib": config.DEFAULT_PSU_GPIB,
+                "gp10_ip": config.DEFAULT_GP10_IP,
+                "gp10_port": config.DEFAULT_GP10_PORT,
+                "scope_gpib": config.DEFAULT_SCOPE_GPIB,
+                "core_channels": [dict(c) for c in config.DEFAULT_GP10_CORE_CHANNELS],
+                "extra_channels": [],
+            }
+            with mock.patch.object(hardware_sim.SimulatedHardware, "read_gp10_data", side_effect=_read_collapse), \
+                 mock.patch.object(test_engine.time, "monotonic", side_effect=_clk_fail), \
+                 mock.patch.object(eng_fail.stop_event, "wait", return_value=False):
+                eng_fail.run_sequence(full_params)
+
+            done_info = None
+            while not q_fail.empty():
+                tag, payload = q_fail.get_nowait()
+                if tag == "DONE":
+                    done_info = payload
+            self.assertIsNotNone(done_info)
+            self.assertEqual(done_info["verdict"], "FAIL (SUDDEN CURRENT DROP < 3s)")
+
+            wb = openpyxl.load_workbook(done_info["file_path"], data_only=True)
+            ws = wb["Summary"]
+            verdict_val = None
+            verdict_fill = None
+            for r in range(1, ws.max_row + 1):
+                if ws.cell(r, 1).value == "Final Verdict":
+                    verdict_val = ws.cell(r, 2).value
+                    verdict_fill = ws.cell(r, 2).fill.start_color.rgb
+            wb.close()
+            self.assertEqual(verdict_val, "FAIL (SUDDEN CURRENT DROP < 3s)")
+            self.assertTrue(str(verdict_fill).endswith("FFE3E3"))
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        # 3) HARDWARE DRY-RUN (PSU DUMMY) with 0A current is exempt -> PASS
+        q_dry = queue.Queue()
+        eng_dry = test_engine.AutomationEngine(q_dry, threading.Event())
+        eng_dry.hw = hardware_sim.SimulatedHardware()
+        eng_dry.hw.read_gp10_data = lambda *_a, **_k: (25.0, 23.0, 4.0, 0.0, 0.0, {})
+        dry_params = dict(params_base, mode=config.MODE_HW_DRY_RUN, hardware_dry_run=True)
+        eng_dry.params = dict(dry_params)
+        t_dry = iter([100.0, 101.0, 102.0, 107.0])
+        t_dry_last = [100.0]
+
+        def _clk_dry():
+            try:
+                t_dry_last[0] = next(t_dry)
+            except StopIteration:
+                t_dry_last[0] += 1.0
+            return t_dry_last[0]
+
+        with mock.patch.object(test_engine.time, "monotonic", side_effect=_clk_dry), \
+             mock.patch.object(eng_dry.stop_event, "wait", return_value=False):
+            verdict_dry, _, _ = eng_dry._run_short_circuit(
+                dry_params, 100.0, 23.0, "Scope", [], None, None, lambda *_a, **_k: None
+            )
+        self.assertIn("PASS", verdict_dry.upper())
 
 
 if __name__ == "__main__":

@@ -8,15 +8,11 @@ from drivers.datalogger import (
     _BaseYokogawaDriver,
     YokogawaGPDriver,
     YokogawaDXFXDriver,
-    GraphtecGLDriver,
     _create_datalogger_driver,
 )
 from drivers.oscilloscope import (
     _resolve_scope_params,
     KeysightInfiniiVisionScope,
-    KeysightInfiniiumScope,
-    RohdeSchwarzRTOScope,
-    LeCroyWaveScope,
     _create_scope_driver,
 )
 from drivers.psu import (

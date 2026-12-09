@@ -6,8 +6,12 @@ import os
 import re
 import sys
 import json
+import math
 import logging
 from logging.handlers import RotatingFileHandler
+
+# Application Version & Resource Resolver
+APP_VERSION = "v1.0.0"
 
 # Canonical Operation Modes
 MODE_SIMULATION      = "SIMULATION (Dry Test)"
@@ -109,7 +113,7 @@ DEFAULT_GP10_IP      = "192.168.0.2"       # Default Datalogger IP Address (LAN)
 DEFAULT_GP10_PORT    = 34318               # Official Yokogawa General Communication TCP/IP Port
 GP10_DEFAULT_PORT    = DEFAULT_GP10_PORT
 
-# Supported Lab Datalogger Families (MasterList: Yokogawa GP10/GP20, DX/FX1000, Graphtec GL820/GL840)
+# Supported Lab Datalogger Families (Yokogawa GP10/GP20, DX/FX1000)
 DATALOGGER_PROFILES = {
     "Yokogawa GP10 / GP20 (SMARTDAC+)": {
         "driver": "yokogawa_gp",
@@ -122,12 +126,6 @@ DATALOGGER_PROFILES = {
         "default_port": 34318,
         "ch_format": "3digit",
         "short_name": "DX / FX1000",
-    },
-    "Graphtec GL820 / GL840": {
-        "driver": "graphtec_gl",
-        "default_port": 8023,
-        "ch_format": "ch_prefix",
-        "short_name": "GL820 / GL840",
     },
 }
 DEFAULT_DATALOGGER_PROFILE = "Yokogawa GP10 / GP20 (SMARTDAC+)"
@@ -251,23 +249,11 @@ PSU_BEEP_INTERVAL_S  = 1.5     # Periodic PSU warning beep interval while MOSFET
 # Shunt Resistor Conversion Ratio (500A / 50mV => 10.0 A per 1 mV)
 SHUNT_RATIO_A_PER_MV = 10.0
 
-# Supported Lab Oscilloscope Families (MasterList: MSO6104A/DSOX2024A, MSO9104A, RTO1024, WP950)
+# Supported Lab Oscilloscope Families (Keysight InfiniiVision MSO6104A / DSOX2024A)
 SCOPE_PROFILES = {
     "Keysight InfiniiVision (MSO6104A / DSOX2024A)": {
         "driver": "keysight_inv",
         "short_name": "MSO6104A / DSOX2024A",
-    },
-    "Keysight Infiniium (MSO9104A)": {
-        "driver": "keysight_inf",
-        "short_name": "MSO9104A",
-    },
-    "Rohde & Schwarz (RTO1024)": {
-        "driver": "rs_rto",
-        "short_name": "RTO1024",
-    },
-    "Teledyne LeCroy (WP950)": {
-        "driver": "lecroy_wp",
-        "short_name": "WP950",
     },
 }
 DEFAULT_SCOPE_PROFILE = "Keysight InfiniiVision (MSO6104A / DSOX2024A)"
@@ -534,7 +520,66 @@ def save_scope_config(cfg, path=None):
         logging.getLogger(__name__).warning("Failed to save scope settings '%s': %s", fp, exc)
         return False
 
+
+# Local User Settings Persistence (non-sensitive hardware & UI preferences only)
+APP_SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
+APP_SETTINGS_ALLOWED_KEYS = frozenset({
+    "use_chamber",
+    "chamber_gpib",
+    "psu_profile",
+    "psu_channel",
+    "psu_gpib",
+    "inj_psu_profile",
+    "inj_psu_channel",
+    "inj_psu_gpib",
+    "datalogger_profile",
+    "gp10_ip",
+    "gp10_port",
+    "auto_config_dl",
+    "use_scope",
+    "scope_profile",
+    "scope_gpib",
+    "core_channels",
+    "extra_channels",
+    "operator",
+    "return_chamber_ambient",
+    "log_dir",
+})
+
+
+def load_app_settings(path=None) -> dict:
+    """Load non-sensitive user preferences from settings.json; falls back to {} on missing/corrupt file."""
+    fp = path or APP_SETTINGS_FILE
+    try:
+        with open(fp, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if k in APP_SETTINGS_ALLOWED_KEYS}
+    except FileNotFoundError:
+        pass
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Failed to load app settings '%s': %s", fp, exc)
+    return {}
+
+
+def save_app_settings(settings_dict, path=None) -> bool:
+    """Persist non-sensitive user preferences to settings.json (never stores Admin or Dry-Run state)."""
+    fp = path or APP_SETTINGS_FILE
+    try:
+        clean = {k: v for k, v in dict(settings_dict).items() if k in APP_SETTINGS_ALLOWED_KEYS}
+        with open(fp, "w", encoding="utf-8") as f:
+            json.dump(clean, f, indent=2)
+        return True
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Failed to save app settings '%s': %s", fp, exc)
+        return False
+
+
 # Temperature Profiles & Safety Thresholds per IEC 60079-11
+MIN_TEST_TEMP_C      = -40.0   # Minimum allowed chamber/test temperature (°C)
+MAX_TEST_TEMP_C      = 80.0    # Maximum allowed chamber/test temperature (°C)
+TEMP_PRESET_CUSTOM   = "Custom"
+
 TEMP_PRESETS = {
     "High (60.0 °C)": 60.0,
     "Normal (23.0 °C)": 23.0,
@@ -542,16 +587,93 @@ TEMP_PRESETS = {
     "Cold (-17.0 °C)": -17.0,
 }
 
+
+def validate_test_temp(value) -> float:
+    """Parse and enforce the -40.0°C to 80.0°C chamber/test temperature safety range."""
+    if value is None or isinstance(value, bool):
+        raise ValueError(
+            f"Test temperature must be a number between {MIN_TEST_TEMP_C:.1f}°C and {MAX_TEST_TEMP_C:.1f}°C."
+        )
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            raise ValueError(
+                f"Custom test temperature cannot be empty. Allowed range: {MIN_TEST_TEMP_C:.1f}°C to {MAX_TEST_TEMP_C:.1f}°C."
+            )
+        value = raw
+    try:
+        temp_c = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Test temperature must be numeric ({MIN_TEST_TEMP_C:.1f}°C to {MAX_TEST_TEMP_C:.1f}°C)."
+        ) from exc
+    if not math.isfinite(temp_c):
+        raise ValueError(
+            f"Test temperature must be a finite number ({MIN_TEST_TEMP_C:.1f}°C to {MAX_TEST_TEMP_C:.1f}°C)."
+        )
+    if not (MIN_TEST_TEMP_C <= temp_c <= MAX_TEST_TEMP_C):
+        raise ValueError(
+            f"Test temperature {temp_c:g}°C is outside the allowed safety range "
+            f"({MIN_TEST_TEMP_C:.1f}°C to {MAX_TEST_TEMP_C:.1f}°C)."
+        )
+    return temp_c
+
+
+def format_temp_tag(temp_c: float) -> str:
+    """Format a validated temperature into a filename-safe tag (e.g. 60C, -35C, 25p5C)."""
+    val = float(temp_c)
+    if val.is_integer():
+        return f"{int(val)}C"
+    return f"{val:g}C".replace(".", "p")
+
 DEFAULT_SOAK_MIN          = 35.0    # soaking window: 30 to 45 minutes
 DEFAULT_PRE_SHORT_DELAY_S = 5.0     # Safe baseline logging buffer (seconds) before firing MOSFET
-DEFAULT_SHORT_DURATION_S  = 120.0   # Default SHORT_CIRCUIT continuous logging duration (2 minutes)
+DEFAULT_SHORT_DURATION_MIN = 2.0    # Default SHORT_CIRCUIT active duration (minutes)
+MIN_SHORT_DURATION_MIN     = 0.1    # Minimum allowed SHORT_CIRCUIT active duration (6 seconds)
+MAX_SHORT_DURATION_MIN     = 120.0  # Maximum allowed SHORT_CIRCUIT active duration (2 hours)
+DEFAULT_SHORT_DURATION_S   = DEFAULT_SHORT_DURATION_MIN * 60.0  # 120.0 seconds
 WARN_CELL_TEMP_C     = 75.0    # Caution: do not approach cell when > 75°C
 MAX_SAFE_TEMP_C      = 130.0   # Fail criterion: cell temperature > 130°C
 STOP_VOLTAGE_V       = 0.10    # End condition: cell voltage falls < 0.1V
 STOP_TEMP_OFFSET_C   = 10.0    # End condition: cell temp <= (target temp + 10°C)
 PASS_DEBOUNCE_SEC      = 5.0     # Continuous compliance duration required before declaring PASS
-MAX_SHORT_DURATION_MIN = 120.0   # Safety fallback max short-circuit duration (minutes)
 MAX_SHORT_SEC          = MAX_SHORT_DURATION_MIN * 60.0  # Maximum test duration (2 hours)
+MAX_CONSECUTIVE_COMM_ERRORS = 3  # Watchdog: abort & force MOSFET OFF after N consecutive datalogger read failures
+EARLY_CURRENT_DROP_WINDOW_S = 3.0   # Fail window: sudden current collapse within < 3.0s of MOSFET ON
+EARLY_CURRENT_DROP_MIN_A    = 5.0   # Current below this threshold within < 3.0s counts as collapse/open-circuit
+EARLY_CURRENT_DROP_RATIO    = 0.20  # Dropping to <= 20% of initial peak (>= 80% drop) within < 3.0s triggers FAIL
+ABORT_ON_EARLY_CURRENT_DROP = False # Keep logging/scope capture active while flagging FAIL (set True for instant PSU OFF)
+
+
+def validate_short_duration_min(value) -> float:
+    """Parse and enforce the 0.1 to 120.0 min active short-circuit duration range."""
+    if value is None or isinstance(value, bool):
+        raise ValueError(
+            f"Short Duration must be a number between {MIN_SHORT_DURATION_MIN:g} and {MAX_SHORT_DURATION_MIN:g} min."
+        )
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            raise ValueError(
+                f"Short Duration cannot be empty. Allowed range: {MIN_SHORT_DURATION_MIN:g} to {MAX_SHORT_DURATION_MIN:g} min."
+            )
+        value = raw
+    try:
+        dur_min = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Short Duration must be numeric ({MIN_SHORT_DURATION_MIN:g} to {MAX_SHORT_DURATION_MIN:g} min)."
+        ) from exc
+    if not math.isfinite(dur_min):
+        raise ValueError(
+            f"Short Duration must be a finite number ({MIN_SHORT_DURATION_MIN:g} to {MAX_SHORT_DURATION_MIN:g} min)."
+        )
+    if not (MIN_SHORT_DURATION_MIN <= dur_min <= MAX_SHORT_DURATION_MIN):
+        raise ValueError(
+            f"Short Duration {dur_min:g} min is outside the allowed range "
+            f"({MIN_SHORT_DURATION_MIN:g} to {MAX_SHORT_DURATION_MIN:g} min)."
+        )
+    return dur_min
 
 # Automated Loop Resistance Verification (< 3.0 mOhm) Settings
 RESISTANCE_SUBFOLDER        = LOG_SUBFOLDER_VERIFY_RES
