@@ -2,7 +2,6 @@
 # FILE: hardware_sim.py
 # Block 2A: Physics & Instrument Simulator for Dry Test (No Equipment)
 # =====================================================================
-import csv
 import os
 import sys
 import threading

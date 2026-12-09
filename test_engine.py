@@ -3,7 +3,6 @@
 # Block 3: Automation Engine (State Machine) Automated Test Procedure
 # =====================================================================
 import os
-import sys
 import csv
 import math
 import time

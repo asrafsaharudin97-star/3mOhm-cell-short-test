@@ -7,22 +7,18 @@ import re
 import ctypes
 import sys
 import json
-import time
 import queue
 import threading
 from datetime import datetime
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog, scrolledtext, font as tkfont
+from tkinter import messagebox, filedialog, font as tkfont
 
 import matplotlib
 matplotlib.use("TkAgg")
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 import config
 from hardware_sim import SimulatedHardware, auto_detect_simulated
 from hardware_real import RealHardware, auto_detect_real_equipment
-from test_engine import AutomationEngine
 from ui.tabs import build_about_tab, build_help_tab
 from ui.panel_builder import build_main_ui
 from ui.queue_handler import poll_queue
@@ -32,14 +28,11 @@ from ui.test_actions import (
     on_start as _run_on_start,
 )
 from ui.settings_store import collect_persisted_settings, save_persisted_settings, load_persisted_settings
-from ui.plotting import downsample, init_plots, update_vi_legend, redraw_plots_if_due
-from ui.widgets import ToolTip
+from ui.plotting import downsample, update_vi_legend
 from ui.dialogs import (
-    get_operator_guide_text,
     open_scope_setup_dialog,
     open_datalogger_setup_dialog,
     show_pretest_verification_dialog,
-    show_resistance_verification_dialog,
     show_admin_login_dialog,
     open_chamber_diagnostic_dialog,
 )
