@@ -1,0 +1,39 @@
+{
+  "preset_name": "Standard Li-Ion Cell (100A-300A)",
+  "ch1_probe": 1,
+  "ch2_probe": 1,
+  "advanced_manual": true,
+  "ch2_scale_v": 2.0,
+  "timebase_s": 0.0005,
+  "trigger_auto": false,
+  "trigger_manual_v": 3.15,
+  "channels": [
+    {
+      "ch": 1,
+      "active": true,
+      "probe": 1,
+      "scale_v": 2.0
+    },
+    {
+      "ch": 2,
+      "active": true,
+      "probe": 1,
+      "scale_v": 2.0
+    },
+    {
+      "ch": 3,
+      "active": false,
+      "probe": 1,
+      "scale_v": 1.0
+    },
+    {
+      "ch": 4,
+      "active": false,
+      "probe": 1,
+      "scale_v": 1.0
+    }
+  ],
+  "trigger_source": 1,
+  "trigger_slope": "Falling",
+  "trigger_level_v": 3.15
+}
