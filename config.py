@@ -321,6 +321,37 @@ _SCALE_RE = re.compile(
 )
 
 
+_SIGNED_TIME_RE = re.compile(
+    r"^\s*([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?\d+)?)\s*([a-zA-Zµ]*)\s*$"
+)
+SCOPE_BW_LIMIT_OPTIONS = ["Off", "20 MHz"]
+SCOPE_ACQUIRE_MODES = {"Normal": "NORM", "High Res": "HRES"}
+
+
+def parse_time_offset_s(text):
+    """Parse signed Trigger Position ('-150ms', '0ms', '50ms', '250us', '-0.05') into seconds."""
+    m = _SIGNED_TIME_RE.match(str(text or ""))
+    if not m:
+        raise ValueError(f"Invalid Trigger Position '{text}'. Use e.g. -150ms, 0ms, 50ms or 0.")
+    unit = m.group(2).strip()
+    if unit and unit not in _TIME_UNITS:
+        raise ValueError(f"Unknown time unit '{unit}' in '{text}'. Use ns, us, ms or s.")
+    return float(m.group(1)) * _TIME_UNITS.get(unit, 1.0)
+
+
+def format_time_offset(sec):
+    """Format Trigger Position seconds into a compact string like '0ms', '-150ms', '50us'."""
+    sec = float(sec)
+    if abs(sec) < 1e-12:
+        return "0ms"
+    sign = "-" if sec < 0 else ""
+    a = abs(sec)
+    for unit, mult in (("s", 1.0), ("ms", 1e-3), ("us", 1e-6), ("ns", 1e-9)):
+        if a >= mult * 0.9999:
+            return f"{sign}{round(a / mult, 6):g}{unit}"
+    return f"{sec:g}s"
+
+
 def parse_timebase_s(text):
     """Parse '15ms/div', '250us/div', '1s/div' or plain seconds ('0.005') into seconds/div."""
     m = _SCALE_RE.match(str(text or ""))
@@ -369,19 +400,22 @@ def get_scope_probe_limits(probe):
     return (0.02, 50.0) if float(probe) >= 10 else (0.002, 5.0)
 
 
-def get_channel_visible_window(ch_num, scale_v):
+def get_channel_visible_window(ch_num, scale_v, offset_v=None):
     """Return (low_v, high_v) visible on screen (offset +/- 4 div) for a Channel."""
-    offset = float(scale_v) * SCOPE_CHANNEL_OFFSET_DIV.get(int(ch_num), 0.0)
+    if offset_v is not None:
+        offset = float(offset_v)
+    else:
+        offset = float(scale_v) * SCOPE_CHANNEL_OFFSET_DIV.get(int(ch_num), 0.0)
     return offset - 4.0 * float(scale_v), offset + 4.0 * float(scale_v)
 
 
-def validate_trigger_level(level_v, ch_num, scale_v):
+def validate_trigger_level(level_v, ch_num, scale_v, offset_v=None):
     """Return (ok, message) checking the trigger level lies inside the trigger Channel's visible span."""
     try:
         lvl = float(level_v)
     except (TypeError, ValueError):
         return False, f"Trigger Level '{level_v}' is not numeric."
-    lo, hi = get_channel_visible_window(ch_num, scale_v)
+    lo, hi = get_channel_visible_window(ch_num, scale_v, offset_v=offset_v)
     if not (lo <= lvl <= hi):
         return False, (
             f"Trigger Level {lvl:g} V is outside CH{ch_num} visible span "
@@ -409,14 +443,16 @@ DEFAULT_SCOPE_CONFIG = {
     "advanced_manual": False,
     "ch2_scale_v": 0.01,
     "timebase_s": 0.05,
+    "trigger_position_s": 0.0,
+    "acquisition_mode": "Normal",
     "trigger_auto": False,
     "trigger_manual_v": 3.0,
     # User-customizable Channel table (applied to Active Channels only)
     "channels": [
-        {"ch": 1, "active": True, "probe": 1, "scale_v": 1.0},
-        {"ch": 2, "active": True, "probe": 1, "scale_v": 0.01},
-        {"ch": 3, "active": False, "probe": 1, "scale_v": 1.0},
-        {"ch": 4, "active": False, "probe": 1, "scale_v": 1.0},
+        {"ch": 1, "active": True, "probe": 1, "scale_v": 1.0, "bw_limit": "Off", "offset_v": 0.0},
+        {"ch": 2, "active": True, "probe": 1, "scale_v": 0.01, "bw_limit": "Off", "offset_v": 0.0},
+        {"ch": 3, "active": False, "probe": 1, "scale_v": 1.0, "bw_limit": "Off", "offset_v": 0.0},
+        {"ch": 4, "active": False, "probe": 1, "scale_v": 1.0, "bw_limit": "Off", "offset_v": 0.0},
     ],
     "trigger_source": 1,
     "trigger_slope": "Falling",
@@ -444,12 +480,18 @@ def normalize_scope_config(cfg=None):
         c["active"] = bool(c.get("active", False))
         c["probe"] = int(c.get("probe", 1))
         c["scale_v"] = float(c.get("scale_v", 1.0))
+        raw_bw = c.get("bw_limit", "Off")
+        c["bw_limit"] = "20 MHz" if (raw_bw is True or str(raw_bw).strip().upper() in ("1", "ON", "20 MHZ", "20MHZ")) else "Off"
+        c["offset_v"] = float(c.get("offset_v", 0.0))
         chans.append(c)
     out["channels"] = chans
     out["ch1_probe"] = chans[0]["probe"]
     out["ch2_probe"] = chans[1]["probe"]
     out["ch2_scale_v"] = chans[1]["scale_v"]
     out["timebase_s"] = float(out.get("timebase_s", 0.05))
+    out["trigger_position_s"] = float(out.get("trigger_position_s", 0.0))
+    raw_acq = str(out.get("acquisition_mode", "Normal")).strip().upper()
+    out["acquisition_mode"] = "High Res" if raw_acq in ("HRES", "HIGH RES", "HIGHRES", "HRESOLUTION") else "Normal"
     out["trigger_source"] = int(out.get("trigger_source", 1))
     if out.get("trigger_slope") not in SCOPE_TRIGGER_SLOPES:
         out["trigger_slope"] = "Falling"
@@ -486,7 +528,9 @@ def validate_scope_config(cfg):
     if src is None:
         errs.append(f"Trigger Source CH{c['trigger_source']} is not an Active Channel.")
     elif not c.get("trigger_auto", False):
-        ok, msg = validate_trigger_level(c["trigger_level_v"], src["ch"], src["scale_v"])
+        ok, msg = validate_trigger_level(
+            c["trigger_level_v"], src["ch"], src["scale_v"], offset_v=src.get("offset_v", 0.0)
+        )
         if not ok:
             errs.append(msg)
     return errs

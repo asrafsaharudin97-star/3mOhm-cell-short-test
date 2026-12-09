@@ -450,6 +450,34 @@ class RealHardware:
                 except Exception:
                     pass
 
+    def read_scope_settings(self, scope_gpib=None):
+        """Read current front-panel settings from the connected oscilloscope via SCPI."""
+        addr = scope_gpib or self.scope_gpib or config.DEFAULT_SCOPE_GPIB
+        temp_rm = None
+        temp_inst = None
+        try:
+            target = self.scope
+            if target is None:
+                if not PYVISA_AVAILABLE:
+                    raise RuntimeError("PyVISA is not installed.")
+                temp_rm = pyvisa.ResourceManager()
+                temp_inst = _open_visa_resource(temp_rm, addr, timeout_ms=5000)
+                target = temp_inst
+            cfg = self.scope_driver.read_scope_settings(target)
+            self.scope_cfg = dict(cfg)
+            return cfg
+        finally:
+            if temp_inst is not None:
+                try:
+                    temp_inst.close()
+                except Exception:
+                    pass
+            if temp_rm is not None:
+                try:
+                    temp_rm.close()
+                except Exception:
+                    pass
+
     def arm_scope(self, initial_ocv=4.2, scope_cfg=None, shunt_ratio=None):
         if not self.scope:
             return

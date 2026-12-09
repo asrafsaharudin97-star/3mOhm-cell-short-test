@@ -705,6 +705,107 @@ class Test07ScopeCustomConfig(unittest.TestCase):
         )
 
 
+    def test_scope_bw_limit_offset_trigger_pos_and_read_from_scope(self):
+        # 1) Parse/format signed Trigger Position
+        self.assertAlmostEqual(config.parse_time_offset_s("-150ms"), -0.15, places=6)
+        self.assertAlmostEqual(config.parse_time_offset_s("0ms"), 0.0, places=6)
+        self.assertAlmostEqual(config.parse_time_offset_s("50us"), 5e-5, places=9)
+        self.assertEqual(config.format_time_offset(-0.15), "-150ms")
+        self.assertEqual(config.format_time_offset(0.0), "0ms")
+
+        # 2) KeysightInfiniiVisionScope sends BWLimit, OFFSet, COUPling DC, POSition, SWEep NORMal
+        written = []
+        responses = {
+            ":SYSTem:ERRor?": '+0,"No error"',
+            ":CHANnel1:PROBe?": "1.0",
+            ":CHANnel2:PROBe?": "1.0",
+            ":TIMebase:SCALe?": "0.02",
+            ":TIMebase:POSition?": "-0.15",
+            ":ACQuire:TYPE?": "HRES",
+            ":CHANnel1:DISPlay?": "1",
+            ":CHANnel1:SCALe?": "1.0",
+            ":CHANnel1:BWLimit?": "1",
+            ":CHANnel1:OFFSet?": "1.5",
+            ":CHANnel2:DISPlay?": "1",
+            ":CHANnel2:SCALe?": "0.02",
+            ":CHANnel2:BWLimit?": "0",
+            ":CHANnel2:OFFSet?": "-0.02",
+            ":CHANnel3:DISPlay?": "0",
+            ":CHANnel3:PROBe?": "1.0",
+            ":CHANnel3:SCALe?": "1.0",
+            ":CHANnel3:BWLimit?": "0",
+            ":CHANnel3:OFFSet?": "0.0",
+            ":CHANnel4:DISPlay?": "0",
+            ":CHANnel4:PROBe?": "1.0",
+            ":CHANnel4:SCALe?": "1.0",
+            ":CHANnel4:BWLimit?": "0",
+            ":CHANnel4:OFFSet?": "0.0",
+            ":TRIGger:EDGE:SOURce?": "CHAN1",
+            ":TRIGger:EDGE:SLOPe?": "NEG",
+            ":TRIGger:EDGE:LEVel?": "2.8",
+        }
+
+        class _FakeScope:
+            def write(self, cmd):
+                written.append(cmd)
+
+            def query(self, cmd):
+                return responses[cmd]
+
+        from drivers.oscilloscope import KeysightInfiniiVisionScope, _resolve_scope_params
+        drv = KeysightInfiniiVisionScope()
+        fake = _FakeScope()
+        cfg = config.normalize_scope_config({
+            "timebase_s": 0.02,
+            "trigger_position_s": -0.15,
+            "acquisition_mode": "High Res",
+            "channels": [
+                {"ch": 1, "active": True, "probe": 1, "scale_v": 1.0, "bw_limit": "20 MHz", "offset_v": 1.5},
+                {"ch": 2, "active": True, "probe": 1, "scale_v": 0.02, "bw_limit": "Off", "offset_v": -0.02},
+                {"ch": 3, "active": False, "probe": 1, "scale_v": 1.0, "bw_limit": "Off", "offset_v": 0.0},
+                {"ch": 4, "active": False, "probe": 1, "scale_v": 1.0, "bw_limit": "Off", "offset_v": 0.0},
+            ],
+            "trigger_source": 1,
+            "trigger_slope": "Falling",
+            "trigger_level_v": 2.8,
+        })
+        drv.configure_scope(fake, _resolve_scope_params(cfg, 4.2, 10.0))
+        self.assertIn(":CHANnel1:COUPling DC", written)
+        self.assertIn(":CHANnel1:BWLimit ON", written)
+        self.assertIn(":CHANnel2:BWLimit OFF", written)
+        self.assertIn(":CHANnel1:OFFSet 1.5", written)
+        self.assertIn(":TIMebase:POSition -0.15", written)
+        self.assertIn(":ACQuire:TYPE HRES", written)
+        self.assertIn(":TRIGger:SWEep NORMal", written)
+        # SCPI ordering: :TRIGger:EDGE:LEVel must be sent last
+        self.assertTrue(written[-1].startswith(":TRIGger:EDGE:LEVel "))
+
+        # 3) Two-way sync: read_scope_settings() parses SCPI queries cleanly
+        read_back = drv.read_scope_settings(fake)
+        self.assertAlmostEqual(read_back["timebase_s"], 0.02, places=6)
+        self.assertAlmostEqual(read_back["trigger_position_s"], -0.15, places=6)
+        self.assertEqual(read_back["acquisition_mode"], "High Res")
+        self.assertEqual(read_back["channels"][0]["bw_limit"], "20 MHz")
+        self.assertAlmostEqual(read_back["channels"][0]["offset_v"], 1.5, places=6)
+        self.assertEqual(read_back["channels"][1]["bw_limit"], "Off")
+        self.assertAlmostEqual(read_back["channels"][1]["offset_v"], -0.02, places=6)
+        self.assertEqual(read_back["trigger_source"], 1)
+        self.assertEqual(read_back["trigger_slope"], "Falling")
+        self.assertAlmostEqual(read_back["trigger_level_v"], 2.8, places=6)
+
+        # 4) SimulatedHardware stub returns normalized config & legacy fallback works
+        sim = hardware_sim.SimulatedHardware()
+        sim_cfg = sim.read_scope_settings()
+        self.assertIn("trigger_position_s", sim_cfg)
+        self.assertEqual(sim_cfg["acquisition_mode"], "Normal")
+        self.assertEqual(len(sim_cfg["channels"]), 4)
+        legacy = config.normalize_scope_config({"preset_name": "Old Preset", "timebase_s": 0.05})
+        self.assertEqual(legacy["acquisition_mode"], "Normal")
+        self.assertEqual(legacy["trigger_position_s"], 0.0)
+        self.assertEqual(legacy["channels"][0]["bw_limit"], "Off")
+        self.assertEqual(legacy["channels"][0]["offset_v"], 0.0)
+
+
 class Test08PSUBeepNotification(unittest.TestCase):
     def test_mosfet_on_sends_syst_beep_and_ignores_visa_error(self):
         import hardware_real

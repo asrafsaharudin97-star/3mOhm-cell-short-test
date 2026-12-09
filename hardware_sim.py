@@ -217,6 +217,10 @@ class SimulatedHardware:
     def clear_scope_errors(self, scope_gpib=None):
         return f"Scope error queue cleared (SIM {scope_gpib or 'GPIB0::7::INSTR'}) -> +0,\"No error\""
 
+    def read_scope_settings(self, scope_gpib=None):
+        """Return simulated front-panel oscilloscope settings."""
+        return config.normalize_scope_config(self.scope_cfg)
+
     def arm_scope(self, initial_ocv=4.2, scope_cfg=None, shunt_ratio=None):
         self.apply_scope_settings(scope_cfg or self.scope_cfg, initial_ocv=initial_ocv, shunt_ratio=shunt_ratio)
         self.scope_armed = True

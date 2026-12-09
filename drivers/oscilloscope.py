@@ -24,7 +24,8 @@ def _resolve_scope_params(scope_cfg, initial_ocv, shunt_ratio):
             "active": bool(c["active"]),
             "probe": int(c["probe"]),
             "scale": scale,
-            "offset": round(scale * config.SCOPE_CHANNEL_OFFSET_DIV.get(int(c["ch"]), 0.0), 6),
+            "bw_limit": c.get("bw_limit", "Off"),
+            "offset": float(c.get("offset_v", 0.0)),
         })
     by_ch = {c["ch"]: c for c in channels}
     active = [c["ch"] for c in channels if c["active"]]
@@ -43,6 +44,8 @@ def _resolve_scope_params(scope_cfg, initial_ocv, shunt_ratio):
         "ch1_scale": ch1["scale"], "ch1_offset": ch1["offset"],
         "ch2_scale": ch2["scale"], "ch2_offset": ch2["offset"],
         "timebase_s": float(cfg["timebase_s"]),
+        "trigger_position_s": float(cfg.get("trigger_position_s", 0.0)),
+        "acquire_type": config.SCOPE_ACQUIRE_MODES.get(cfg.get("acquisition_mode", "Normal"), "NORM"),
         "trig_level": trig_level,
         "trig_source": trig_src,
         "trig_slope": config.SCOPE_TRIGGER_SLOPES.get(slope_label, "NEGative"),
@@ -228,23 +231,72 @@ class KeysightInfiniiVisionScope:
                 continue
             _write_checked(inst, f":CHANnel{n}:DISPlay ON")
             _write_checked(inst, f":CHANnel{n}:COUPling DC")
+            bw_state = "ON" if c.get("bw_limit") == "20 MHz" else "OFF"
+            _write_checked(inst, f":CHANnel{n}:BWLimit {bw_state}")
             actual_p = _set_probe_safe(inst, n, c["probe"])
             lo, hi = config.get_scope_probe_limits(actual_p)
             scale = max(lo, min(hi, float(c["scale"])))
-            offset = round(scale * config.SCOPE_CHANNEL_OFFSET_DIV.get(n, 0.0), 6)
+            offset = round(float(c.get("offset", 0.0)), 6)
             hint = "Check 10:1 probe min 0.02 V/div" if actual_p >= 10 else "Check 1:1 probe min 0.002 V/div"
             _write_checked(inst, f":CHANnel{n}:SCALe {scale}", hint)
             _write_checked(inst, f":CHANnel{n}:OFFSet {offset}")
             windows[n] = (offset - 3.8 * scale, offset + 3.8 * scale)
 
         _write_checked(inst, f":TIMebase:SCALe {p['timebase_s']}", "Allowed 5e-9 to 50.0 s/div")
+        _write_checked(inst, f":TIMebase:POSition {float(p.get('trigger_position_s', 0.0))}")
+        _write_checked(inst, f":ACQuire:TYPE {p.get('acquire_type', 'NORM')}")
         trig_src = p.get("trig_source", 1)
         lo_w, hi_w = windows.get(trig_src, (float("-inf"), float("inf")))
         trig_level = max(lo_w, min(hi_w, float(p["trig_level"])))
+        _write_checked(inst, ":TRIGger:SWEep NORMal")
         _write_checked(inst, ":TRIGger:MODE EDGE")
         _write_checked(inst, f":TRIGger:EDGE:SOURce CHANnel{trig_src}")
         _write_checked(inst, f":TRIGger:EDGE:SLOPe {p.get('trig_slope', 'NEGative')}")
         _write_checked(inst, f":TRIGger:EDGE:LEVel {trig_level}", "Must lie within trigger Channel visible window")
+
+    def read_scope_settings(self, inst):
+        """Query current front-panel SCPI settings from the oscilloscope into a normalized config dict."""
+        tb_s = float(inst.query(":TIMebase:SCALe?").strip())
+        pos_s = float(inst.query(":TIMebase:POSition?").strip())
+        acq_raw = inst.query(":ACQuire:TYPE?").strip().upper()
+        acq_mode = "High Res" if acq_raw.startswith("HRES") else "Normal"
+        channels = []
+        for n in (1, 2, 3, 4):
+            disp_raw = inst.query(f":CHANnel{n}:DISPlay?").strip().upper()
+            active = disp_raw in ("1", "ON") or disp_raw.startswith("1")
+            probe = max(1, int(round(float(inst.query(f":CHANnel{n}:PROBe?").strip()))))
+            scale_v = float(inst.query(f":CHANnel{n}:SCALe?").strip())
+            bw_raw = inst.query(f":CHANnel{n}:BWLimit?").strip().upper()
+            bw_limit = "20 MHz" if (bw_raw in ("1", "ON") or bw_raw.startswith("1")) else "Off"
+            offset_v = float(inst.query(f":CHANnel{n}:OFFSet?").strip())
+            channels.append({
+                "ch": n,
+                "active": active,
+                "probe": probe,
+                "scale_v": scale_v,
+                "bw_limit": bw_limit,
+                "offset_v": offset_v,
+            })
+        src_raw = inst.query(":TRIGger:EDGE:SOURce?").strip().upper()
+        trig_src = 1
+        for d in ("1", "2", "3", "4"):
+            if d in src_raw:
+                trig_src = int(d)
+                break
+        slope_raw = inst.query(":TRIGger:EDGE:SLOPe?").strip().upper()
+        trig_slope = "Rising" if slope_raw.startswith("POS") else "Falling"
+        trig_lvl = float(inst.query(":TRIGger:EDGE:LEVel?").strip())
+        return config.normalize_scope_config({
+            "timebase_s": tb_s,
+            "trigger_position_s": pos_s,
+            "acquisition_mode": acq_mode,
+            "channels": channels,
+            "trigger_source": trig_src,
+            "trigger_slope": trig_slope,
+            "trigger_level_v": trig_lvl,
+            "trigger_manual_v": trig_lvl,
+            "trigger_auto": False,
+        })
 
     def arm_scope(self, inst):
         safe_visa_clear(inst)
