@@ -5,6 +5,8 @@
   "advanced_manual": true,
   "ch2_scale_v": 0.01,
   "timebase_s": 0.05,
+  "trigger_position_s": 0.0,
+  "acquisition_mode": "Normal",
   "trigger_auto": false,
   "trigger_manual_v": 3.15,
   "channels": [
@@ -12,25 +14,33 @@
       "ch": 1,
       "active": true,
       "probe": 1,
-      "scale_v": 1.0
+      "scale_v": 1.0,
+      "bw_limit": "Off",
+      "offset_v": 0.0
     },
     {
       "ch": 2,
       "active": true,
       "probe": 1,
-      "scale_v": 0.01
+      "scale_v": 0.01,
+      "bw_limit": "Off",
+      "offset_v": 0.0
     },
     {
       "ch": 3,
       "active": false,
       "probe": 1,
-      "scale_v": 1.0
+      "scale_v": 1.0,
+      "bw_limit": "Off",
+      "offset_v": 0.0
     },
     {
       "ch": 4,
       "active": false,
       "probe": 1,
-      "scale_v": 1.0
+      "scale_v": 1.0,
+      "bw_limit": "Off",
+      "offset_v": 0.0
     }
   ],
   "trigger_source": 1,

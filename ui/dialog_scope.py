@@ -174,6 +174,11 @@ def open_scope_setup_dialog(app):
 
     btn_calc = ttk.Button(tr_box, text="75% OCV", width=9)
     btn_calc.grid(row=0, column=6, pady=2, sticky="w")
+    ToolTip(
+        btn_calc,
+        "Auto-calculates Trigger Level at 75% of the cell's Open Circuit Voltage "
+        "(e.g. 4.20 V -> 3.15 V) for reliable falling-edge capture during short-circuit.",
+    )
 
     ttk.Label(tr_box, textvariable=v_trig_info, foreground="#495057", font=("Segoe UI", 8, "italic")).grid(
         row=1, column=0, columnspan=7, sticky="w", pady=(2, 0)
@@ -379,13 +384,27 @@ def open_scope_setup_dialog(app):
     # --- SINGLE-ROW ACTION BAR ---
     btn_bar = ttk.Frame(frm)
     btn_bar.pack(fill=tk.X, pady=(2, 0))
-    ttk.Button(btn_bar, text="Clear (*CLS)", command=app.on_clear_scope_errors).pack(side=tk.LEFT, padx=(0, 4))
-    ttk.Button(btn_bar, text="Defaults", command=_on_reset_defaults).pack(side=tk.LEFT)
+    btn_cls = ttk.Button(btn_bar, text="Clear (*CLS)", command=app.on_clear_scope_errors)
+    btn_cls.pack(side=tk.LEFT, padx=(0, 4))
+    ToolTip(btn_cls, "Sends SCPI *CLS to clear the oscilloscope's internal error queue and status registers.")
+
+    btn_def = ttk.Button(btn_bar, text="Default", command=_on_reset_defaults)
+    btn_def.pack(side=tk.LEFT)
+    ToolTip(btn_def, "Resets all oscilloscope settings in this dialog back to safe lab defaults.")
 
     ttk.Button(btn_bar, text="Save & Close", command=_on_save_scope).pack(side=tk.RIGHT)
-    ttk.Button(btn_bar, text="Apply", command=_on_apply_scope).pack(side=tk.RIGHT, padx=(0, 4))
+    btn_apply = ttk.Button(btn_bar, text="Apply", command=_on_apply_scope)
+    btn_apply.pack(side=tk.RIGHT, padx=(0, 4))
+    ToolTip(
+        btn_apply,
+        "Sends the current dialog settings to the connected oscilloscope immediately via SCPI without closing this window.",
+    )
     btn_read = ttk.Button(btn_bar, text="Read Scope", command=_on_read_from_scope)
     btn_read.pack(side=tk.RIGHT, padx=(0, 4))
+    ToolTip(
+        btn_read,
+        "Reads current front-panel settings from the oscilloscope via SCPI and fills them into this dialog (click Save & Close to keep).",
+    )
 
     for r in ch_rows:
         _apply_row_state(r)
