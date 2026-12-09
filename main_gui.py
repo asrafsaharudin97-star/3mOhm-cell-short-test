@@ -43,10 +43,11 @@ from ui.dialogs import (
 class CellShortGUI:
     def __init__(self, root):
         self.root = root
-        try:
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CellShortAutomation.App.1")
-        except Exception:
-            pass
+        if sys.platform == "win32":
+            try:
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CST.CellShortAutomation.1.0")
+            except Exception:
+                pass
         self.root.title(f"Cell Short Automation {config.APP_VERSION}")
         self.root.geometry("1260x820")
         self.root.minsize(1024, 680)
@@ -125,7 +126,7 @@ class CellShortGUI:
         for icon_path in candidates:
             if os.path.isfile(icon_path):
                 try:
-                    self.root.iconbitmap(icon_path)
+                    self.root.iconbitmap(default=icon_path)
                     return
                 except Exception:
                     pass
@@ -859,6 +860,11 @@ class CellShortGUI:
 
 if __name__ == "__main__":
     config.setup_logging()
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CST.CellShortAutomation.1.0")
+        except Exception:
+            pass
     root = tk.Tk()
     app = CellShortGUI(root)
     root.mainloop()
