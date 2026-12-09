@@ -123,3 +123,6 @@ CellShortAutomation_App\CellShortAutomation\CellShortAutomation.exe
 2. **Clean dev artifacts before zipping**: Delete any development `settings.json`, `scope_settings.json`, or old `test_logs/` inside the release folder so the lab PC starts clean with factory defaults.
 3. **Install VISA & Hardware Drivers on Lab PC**: Ensure **NI-VISA** (or **Keysight IO Libraries Suite**) and the required USB/GPIB interface drivers are installed, and verify the PC is on the same `/24` LAN subnet as the Yokogawa datalogger (TCP port `34318` allowed in Windows Firewall).
 4. **First-Run Bench Check**: Launch `CellShortAutomation.exe`, click **Auto-Detect** followed by **✔ VERIFY EQUIPMENT**, and confirm all enabled instruments report **OK** with all PSUs verified **OFF** before testing a live cell.
+
+### Connection Troubleshooting
+- For quick connection triage (GPIB/VISA timeouts, Yokogawa TCP port `34318`, Keysight `*CLS` / `Read Scope`, Espec PDL-3J interlocks, and PSU recovery), see **[troubleshoot.md](troubleshoot.md)**.

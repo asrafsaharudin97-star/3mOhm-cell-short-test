@@ -2,8 +2,9 @@
 # FILE: ui/tabs.py
 # Embedded Notebook Tabs: About & Help / Guide
 # =====================================================================
+import os
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 import config
 from ui.dialogs import get_operator_guide_text
 
@@ -58,14 +59,30 @@ def build_help_tab(app, parent):
     card = tk.Frame(outer, bg="#ffffff", bd=1, relief=tk.SOLID, padx=36, pady=28)
     card.pack(fill=tk.BOTH, expand=True)
 
+    hdr_bar = tk.Frame(card, bg="#ffffff")
+    hdr_bar.pack(fill=tk.X, pady=(0, 14))
     tk.Label(
-        card,
+        hdr_bar,
         text="Operator Guide & Safety Reference",
         font=("Segoe UI", 16, "bold"),
         bg="#ffffff",
         fg="#1864ab",
         anchor="w",
-    ).pack(fill=tk.X, pady=(0, 14))
+    ).pack(side=tk.LEFT)
+
+    def _open_troubleshoot():
+        ts_path = os.path.join(config.BASE_DIR, "troubleshoot.md")
+        if os.path.isfile(ts_path):
+            try:
+                os.startfile(ts_path)
+            except Exception as exc:
+                messagebox.showerror("Open Guide Failed", f"Could not open troubleshoot.md:\n{exc}")
+        else:
+            messagebox.showinfo("Troubleshooting Guide", f"Full guide not found at:\n{ts_path}")
+
+    ttk.Button(
+        hdr_bar, text="Open troubleshoot.md", command=_open_troubleshoot
+    ).pack(side=tk.RIGHT)
 
     ttk.Separator(card, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 14))
 

@@ -71,7 +71,17 @@ OPERATOR_GUIDE_TEXT = (
     "  • Datalogger (TCP/IP): Yokogawa GP10/GP20 (Port 34318, Type J default),\n"
     "    Yokogawa DX/FX1000 (Port 34318)\n"
     "  • Oscilloscope (Optional): Keysight InfiniiVision MSO6104A / DSOX2024A\n"
-    "  • Short-Circuit Hardware: Celduc SCM0150100 SSR (12V gate), 500A/50mV Shunt\n"
+    "  • Short-Circuit Hardware: Celduc SCM0150100 SSR (12V gate), 500A/50mV Shunt\n\n"
+    "5. QUICK CONNECTION TROUBLESHOOTING\n"
+    "------------------------------------------------------------------------\n"
+    "  • VISA / GPIB (Chamber, PSU, Scope): Confirm power ON, cables seated,\n"
+    "    NI-VISA / Keysight IO installed, and no other app locking the port.\n"
+    "  • Datalogger (Yokogawa TCP/IP): Verify PC and logger are on the same\n"
+    "    /24 LAN subnet and TCP port 34318 is open in Windows Firewall.\n"
+    "  • Scope Sync / Errors: Click 'Clear (*CLS)' in Configure Oscilloscope,\n"
+    "    then retry 'Read Scope' or 'Apply'.\n"
+    "  • Full Guide: See troubleshoot.md in the application folder (or click\n"
+    "    'Open troubleshoot.md' above).\n"
 )
 
 
