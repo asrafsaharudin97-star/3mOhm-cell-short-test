@@ -885,8 +885,8 @@ class Test08PSUBeepNotification(unittest.TestCase):
         self.assertIn("RESET", states2)
 
     def test_unified_timer_card_and_all_phase_countdowns(self):
-        # 1) Verify main_gui.py uses "TIMER" header and has no "SOAK TIMER" GUI card label
-        with open(os.path.join(BASE_DIR, "main_gui.py"), "r", encoding="utf-8") as fh:
+        # 1) Verify UI layout uses "TIMER" header and has no "SOAK TIMER" GUI card label
+        with open(os.path.join(BASE_DIR, "ui", "panel_builder.py"), "r", encoding="utf-8") as fh:
             gui_src = fh.read()
         self.assertIn('text="TIMER"', gui_src)
         self.assertNotIn('text="SOAK TIMER"', gui_src)
@@ -1252,10 +1252,12 @@ class Test13ReturnChamberAmbient(unittest.TestCase):
         import main_gui
 
         # 1) GUI checkbox defaults to unchecked and disables when running or chamber disabled
+        tmp_cfg_dir = tempfile.mkdtemp(prefix="cell_short_amb_cfg_")
         root = tk.Tk()
         root.withdraw()
         try:
-            app = main_gui.CellShortGUI(root)
+            with mock.patch.object(config, "APP_SETTINGS_FILE", os.path.join(tmp_cfg_dir, "settings.json")):
+                app = main_gui.CellShortGUI(root)
             self.assertFalse(app.var_return_ambient.get())
             self.assertEqual(str(app.chk_return_ambient.cget("state")), "normal")
             app._set_test_params_state(False)
@@ -1266,6 +1268,7 @@ class Test13ReturnChamberAmbient(unittest.TestCase):
             self.assertEqual(str(app.chk_return_ambient.cget("state")), "disabled")
         finally:
             root.destroy()
+            shutil.rmtree(tmp_cfg_dir, ignore_errors=True)
 
         # 2) Engine commands 23.0°C after completion ONLY when return_chamber_ambient=True
         for enabled_flag in (True, False):

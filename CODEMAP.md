@@ -89,16 +89,24 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
 - **`drivers/psu.py`**: `_BasePSUAdapter`, `SCPISinglePSU`, `SCPIDualPSU`, `HPLegacySinglePSU`, `HPLegacyMultiPSU`, `_create_psu_driver()`, `_match_psu_profile()`.
 - **`drivers/autodetect.py`**: `_get_local_subnets()`, `_probe_tcp_port()`, `_drain_yokogawa_banner()`, `_identify_lan_datalogger()`, `auto_detect_real_equipment()`.
 
-### `test_engine.py` (Block 3 — Automation State Machine)
-- **`AutomationEngine`**:
+### `test_engine.py` + `resistance_engine.py` + `excel_report.py` (Block 3 — Automation State Machine & Excel Reporting)
+- **`excel_report.py`**: Standalone Excel workbook generators `export_short_circuit_report()` (6-section `Summary`, left-aligned wrapped cells, green/red `Final Verdict` highlight, charts, and `Raw_Data`) and `export_resistance_report()`.
+- **`resistance_engine.py`**: Standalone real-hardware-only 4-wire loop resistance verification routine (`run_resistance_sequence(engine, p)`) for `MODE_VERIFY_RES_REAL`, exported into `verify_internal_resistance/`.
+- **`AutomationEngine` (`test_engine.py`)**:
   - `__init__(self, msg_queue, stop_event)`: Stores queue and `threading.Event` for stop control.
   - `update_params(new_params)` & `get_param(key)`: Thread-safely (`self._params_lock`) updates live test parameters changed during `PAUSE` (`target_temp`, `soak_min`, `pre_short_delay_s`, `mosfet_v`, `shunt_ratio`, `auto_cutoff`) and appends audit entries to `self.audit_notes` (exported to Excel `Summary` sheet).
   - `_log(text)`, `_status(text, bg, fg)`, `_data(elapsed_s, cell_t, amb_t, volt, curr_a, status_text, bg, fg)`: Pushes structured tuples to `msg_queue`.
   - `run_sequence(self, p)`: Orchestrates Step 1 connect/config and delegates phases to `_run_ramping()`, `_run_soaking()`, `_run_pre_short()`, and `_run_short_circuit()`, storing buffered rows as compact tuples while flushing `_recovery.csv` and exporting `.xlsx` in `finally:` into `cell_short_test/` (real) or `simulation/` (sim). Dispatches Verify Resistance (`MODE_VERIFY_RES_REAL`) to `run_resistance_sequence(p)` (real-hardware-only zero-arcing dual-PSU 4-wire check saved in `verify_internal_resistance/`).
 
 ### `main_gui.py` + `ui/` (Block 4 — Tkinter + Matplotlib GUI)
-- **`ui/widgets.py`**: `ToolTip` hover tooltip (`wm_overrideredirect(True)`, 400ms delay, screen-edge clamping).
-- **`ui/dialogs.py`**: Modal dialogs — `open_help_dialog()`, `open_scope_setup_dialog()`, `open_datalogger_setup_dialog()`, `show_pretest_verification_dialog()`, `show_resistance_verification_dialog()`, `show_admin_login_dialog()`, and Admin-gated `open_chamber_diagnostic_dialog()` (isolated ESPEC chamber-only diagnostic replacing the removed `test_chamber_only.py` CLI script).
+- **`ui/widgets.py`**: `ToolTip` hover tooltip (`wm_overrideredirect(True)`, 400ms delay, dynamic callable text, screen-edge clamping).
+- **`ui/dialogs.py`** (Compatibility Facade) + modular submodules: `ui/dialog_scope.py` (`open_scope_setup_dialog`), `ui/dialog_datalogger.py` (`open_datalogger_setup_dialog`), `ui/dialog_safety.py` (`show_pretest_verification_dialog`, `show_resistance_verification_dialog`, `show_admin_login_dialog`), and `ui/dialog_chamber.py` (`open_chamber_diagnostic_dialog`), plus `get_operator_guide_text()`.
+- **`ui/tabs.py`**: Embedded `About` and `Help / Guide` Notebook tab builders (`build_about_tab`, `build_help_tab`).
+- **`ui/panel_builder.py`**: Main GUI layout builder (`build_main_ui(app)`) for the Notebook, scrollable left control panel (Sections 1–3 + pinned Section 4), and right telemetry/log monitor.
+- **`ui/queue_handler.py`**: Main-thread `msg_queue` poller and message dispatcher (`poll_queue(app)`) handling `LOG`, `STATUS`, `SOAK_TIMER`, `DATA`, `DETECT_DONE`, `VERIFY_HW_DONE`, `GP10_CFG_DONE`, `SCOPE_CFG_DONE`, `CRITICAL_ALERT`, and `DONE`.
+- **`ui/test_actions.py`**: Equipment verification, Section 3 parameter validation, and test launch handlers (`on_verify_equipment(app)`, `read_and_validate_test_params(app)`, `on_start(app)`).
+- **`ui/settings_store.py`**: Local `settings.json` persistence helpers (`collect_persisted_settings`, `save_persisted_settings`, `load_persisted_settings`).
+- **`ui/plotting.py`**: Matplotlib live telemetry plot initialization, downsampling, V/I legend, and throttled redraws (`init_plots`, `downsample`, `update_vi_legend`, `redraw_plots_if_due`).
 - **`CellShortGUI` (`main_gui.py`)**:
   - Uses `_read_and_validate_test_params()` as single shared Section 3 numeric validator for both `on_start()` and `on_pause_resume()`.
   - `_build_ui(self)`: Left panel pins Section 4 (`Test Controls`) at bottom and places Sections 1–3 in a scrollable `Canvas` + `Scrollbar` (`<MouseWheel>`); Right panel shows status banner + `❓ Help / Guide` button (`on_open_help()`), 5 metric cards (including unified `TIMER`), tightened Matplotlib subplots (`8.0x4.6`), and a wide `ScrolledText` `System Event Log` (`height=6`) reserved at `side=tk.BOTTOM`.
