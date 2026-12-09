@@ -17,3 +17,5 @@ Follow these permanent instructions for every task in this repository:
   1. Update `CODEMAP.md` to reflect all new or moved modules.
   2. Ensure new modules use explicit static imports so PyInstaller (`build_exe.bat`) bundles them cleanly.
   3. Run the full test suite (`python -B tests\test_smoke.py`) and confirm **100% pass (`OK`)** with zero `__pycache__` generated before declaring completion.
+  
+  - **Logic-Only Smoke Tests:** Keep `tests/test_smoke.py` focused strictly on core logic flow (imports, dialog instantiation without crashes, `settings.json` load/save compatibility, SCPI command order/readback, CSV scaling, and safety cutoffs). Do **not** assert brittle UI button text, tooltip strings, or layout wording.
