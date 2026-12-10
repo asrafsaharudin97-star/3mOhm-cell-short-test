@@ -67,7 +67,7 @@ OPERATOR_GUIDE_TEXT = (
     "4. RECOMMENDED & SUPPORTED EQUIPMENT\n"
     "------------------------------------------------------------------------\n"
     "  • Temperature Chamber (Optional): ESPEC PDL-3J (Default GPIB0::1::INSTR)\n"
-    "  • DC Power Supply: Keysight E3633A/E3632A/E3647A/E3648A, HP 6032A/6621A\n"
+    "  • DC Power Supply: Keysight E3633A/E3632A/E3647A/E3648A\n"
     "  • Datalogger (TCP/IP): Yokogawa GP10/GP20 (Port 34318, Type J default),\n"
     "    Yokogawa DX/FX1000 (Port 34318)\n"
     "  • Oscilloscope (Optional): Keysight InfiniiVision MSO6104A / DSOX2024A\n"

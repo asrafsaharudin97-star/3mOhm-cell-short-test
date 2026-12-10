@@ -200,11 +200,80 @@ def build_main_ui(app):
     )
     app.chk_use_chamber.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 2))
 
+    from src.drivers.visa_utils import NO_VISA_PLACEHOLDER, sanitize_visa_address
+
+    app._last_valid_visa = {}
+
+    def _remember_valid_visa(var):
+        val = sanitize_visa_address(var.get())
+        if val:
+            app._last_valid_visa[id(var)] = val
+
+    def _on_visa_selected(var):
+        cur = var.get().strip()
+        if cur == NO_VISA_PLACEHOLDER:
+            var.set(app._last_valid_visa.get(id(var), ""))
+            return
+        _remember_valid_visa(var)
+        getattr(app, "_save_persisted_settings", lambda: None)()
+
+    def _refresh_visa_dropdowns(target_cb=None, reconcile_startup=False):
+        if app.var_mode.get() == config.MODE_SIMULATION:
+            detected = [
+                config.DEFAULT_CHAMBER_GPIB,
+                config.DEFAULT_PSU_GPIB,
+                config.DEFAULT_INJ_PSU_GPIB,
+                config.DEFAULT_SCOPE_GPIB,
+            ]
+        else:
+            try:
+                from src.drivers.visa_utils import list_visa_resources
+                detected = list_visa_resources(patterns=("USB?*::INSTR", "GPIB?*::INSTR"))
+            except Exception:
+                detected = []
+        vals = detected if detected else [NO_VISA_PLACEHOLDER]
+        targets = (
+            [target_cb]
+            if target_cb is not None
+            else [
+                getattr(app, "ent_ch_gpib", None),
+                getattr(app, "ent_psu_gpib", None),
+                getattr(app, "ent_inj_psu_gpib", None),
+                getattr(app, "ent_sc_gpib", None),
+            ]
+        )
+        for cb in targets:
+            if cb is not None:
+                try:
+                    cb.config(values=vals)
+                except Exception:
+                    pass
+        if reconcile_startup:
+            live_set = set(detected)
+            for _v in (app.var_ch_gpib, app.var_psu_gpib, app.var_inj_psu_gpib, app.var_sc_gpib):
+                saved = app._last_valid_visa.get(id(_v), "") or sanitize_visa_address(_v.get())
+                if saved:
+                    app._last_valid_visa[id(_v)] = saved
+                if saved and saved in live_set:
+                    _v.set(saved)
+                else:
+                    _v.set(NO_VISA_PLACEHOLDER)
+        return vals
+
+    app._refresh_visa_dropdowns = _refresh_visa_dropdowns
+    app._refresh_scope_visa_dropdown = lambda: _refresh_visa_dropdowns(getattr(app, "ent_sc_gpib", None))
+    app._on_visa_selected = _on_visa_selected
+
+    for _v in (app.var_ch_gpib, app.var_psu_gpib, app.var_inj_psu_gpib, app.var_sc_gpib):
+        _remember_valid_visa(_v)
+
     ttk.Label(f2, text="Chamber PDL-3J:").grid(row=2, column=0, sticky="w", pady=1)
     app.ent_ch_gpib = ttk.Combobox(
         f2, textvariable=app.var_ch_gpib,
-        values=[config.DEFAULT_CHAMBER_GPIB], state="normal", width=17
+        values=[NO_VISA_PLACEHOLDER], state="normal", width=17,
     )
+    app.ent_ch_gpib.config(postcommand=lambda: _refresh_visa_dropdowns(app.ent_ch_gpib))
+    app.ent_ch_gpib.bind("<<ComboboxSelected>>", lambda _e: _on_visa_selected(app.var_ch_gpib))
     app.ent_ch_gpib.grid(row=2, column=1, padx=4, pady=1, sticky="ew")
     app.badge_chamber = app._make_badge(f2, 2, 2)
 
@@ -222,8 +291,10 @@ def build_main_ui(app):
     psu_addr_frm.grid(row=4, column=1, padx=4, pady=1, sticky="ew")
     app.ent_psu_gpib = ttk.Combobox(
         psu_addr_frm, textvariable=app.var_psu_gpib,
-        values=[config.DEFAULT_PSU_GPIB], state="normal", width=11
+        values=[NO_VISA_PLACEHOLDER], state="normal", width=11,
     )
+    app.ent_psu_gpib.config(postcommand=lambda: _refresh_visa_dropdowns(app.ent_psu_gpib))
+    app.ent_psu_gpib.bind("<<ComboboxSelected>>", lambda _e: _on_visa_selected(app.var_psu_gpib))
     app.ent_psu_gpib.pack(side=tk.LEFT, fill=tk.X, expand=True)
     ttk.Label(psu_addr_frm, text="Ch:").pack(side=tk.LEFT, padx=(4, 1))
     app.cmb_psu_ch = ttk.Combobox(
@@ -247,8 +318,10 @@ def build_main_ui(app):
     inj_addr_frm.grid(row=6, column=1, padx=4, pady=1, sticky="ew")
     app.ent_inj_psu_gpib = ttk.Combobox(
         inj_addr_frm, textvariable=app.var_inj_psu_gpib,
-        values=[config.DEFAULT_INJ_PSU_GPIB], state="disabled", width=11
+        values=[NO_VISA_PLACEHOLDER], state="disabled", width=11,
     )
+    app.ent_inj_psu_gpib.config(postcommand=lambda: _refresh_visa_dropdowns(app.ent_inj_psu_gpib))
+    app.ent_inj_psu_gpib.bind("<<ComboboxSelected>>", lambda _e: _on_visa_selected(app.var_inj_psu_gpib))
     app.ent_inj_psu_gpib.pack(side=tk.LEFT, fill=tk.X, expand=True)
     ttk.Label(inj_addr_frm, text="Ch:").pack(side=tk.LEFT, padx=(4, 1))
     app.cmb_inj_psu_ch = ttk.Combobox(
@@ -306,9 +379,11 @@ def build_main_ui(app):
     ttk.Label(f2, text="Oscilloscope:").grid(row=14, column=0, sticky="w", pady=1)
     app.ent_sc_gpib = ttk.Combobox(
         f2, textvariable=app.var_sc_gpib,
-        values=[config.DEFAULT_SCOPE_GPIB], state="normal", width=17
+        values=[NO_VISA_PLACEHOLDER], state="normal", width=17,
     )
+    app.ent_sc_gpib.config(postcommand=lambda: _refresh_visa_dropdowns(app.ent_sc_gpib))
     app.ent_sc_gpib.grid(row=14, column=1, padx=4, pady=1, sticky="ew")
+    app.ent_sc_gpib.bind("<<ComboboxSelected>>", lambda _e: _on_visa_selected(app.var_sc_gpib))
     app.badge_scope = app._make_badge(f2, 14, 2)
 
     app.btn_cfg_scope = ttk.Button(
@@ -493,10 +568,16 @@ def build_main_ui(app):
     ToolTip(app.btn_detect, "Scan LAN/VISA to discover and auto-fill instrument addresses (use for initial setup or when IPs change).")
     ToolTip(app.ent_ch_gpib, "Chamber VISA address (USB0::..., GPIB0::..., TCPIP0::..., or ASRL...). Pick from dropdown after Auto-Detect or type manually.")
     ToolTip(app.ent_psu_gpib, "DC Power Supply VISA address (USB0::..., GPIB0::..., TCPIP0::..., or ASRL...). Pick from dropdown after Auto-Detect or type manually.")
-    ToolTip(app.ent_sc_gpib, "Oscilloscope VISA address (USB0::..., GPIB0::..., or TCPIP0::...). Supports USB-B (USBTMC), GPIB, and LAN automatically.")
+    ToolTip(
+        app.ent_sc_gpib,
+        lambda: (
+            f"Oscilloscope VISA address:\n{app.var_sc_gpib.get().strip() or '(empty)'}\n"
+            "Supports USB (USBTMC), GPIB, and LAN automatically."
+        ),
+    )
     ToolTip(app.chk_use_chamber, "Enables Espec PDL-3J thermal ramping and soaking. Uncheck to run a room-temperature bench test using ambient reference.")
-    ToolTip(app.cmb_psu_profile, "Select the programmable DC Power Supply family driving the MOSFET SSR (Standard SCPI, Dual SCPI, or HP Legacy Single/Multi-Channel).")
-    ToolTip(app.cmb_psu_ch, "Output channel (1-4) for multi-channel PSUs (e.g., E3647A/E3648A, HP 6621A/6624A). Locked to 1 for single-output PSUs.")
+    ToolTip(app.cmb_psu_profile, "Select the programmable DC Power Supply family driving the MOSFET SSR (Standard SCPI or Dual SCPI).")
+    ToolTip(app.cmb_psu_ch, "Output channel (1-2) for dual-output SCPI PSUs (e.g., E3647A/E3648A). Locked to 1 for single-output PSUs.")
     ToolTip(app.cmb_inj_psu_profile, "Constant-current Injection PSU model used ONLY in Verify Resistance (< 3mOhm) modes.")
     ToolTip(app.ent_inj_psu_gpib, "Injection PSU VISA address (USB/GPIB/LAN/COM) used ONLY in Verify Resistance (< 3mOhm) modes.")
     ToolTip(app.cmb_inj_psu_ch, "Output channel (1-4) for multi-channel Injection PSUs (active only in Verify Resistance modes).")

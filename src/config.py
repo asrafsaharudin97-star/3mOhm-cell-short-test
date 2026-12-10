@@ -123,7 +123,7 @@ DATALOGGER_PROFILES = {
     },
     "Yokogawa DX / FX1000 Series": {
         "driver": "yokogawa_dxfx",
-        "default_port": 34318,
+        "default_port": 34260,
         "ch_format": "3digit",
         "short_name": "DX / FX1000",
     },
@@ -224,16 +224,6 @@ PSU_PROFILES = {
         "driver": "scpi_dual",
         "multi_channel": True,
         "max_ch": 2,
-    },
-    "HP Legacy Single (6032A / 6033A)": {
-        "driver": "hp_legacy_single",
-        "multi_channel": False,
-        "max_ch": 1,
-    },
-    "HP Legacy Multi-Ch (6621A / 6624A)": {
-        "driver": "hp_legacy_multi",
-        "multi_channel": True,
-        "max_ch": 4,
     },
 }
 DEFAULT_PSU_PROFILE = "Keysight / Agilent SCPI (E3633A / E3632A / 6652A / N5770A / N8759A)"

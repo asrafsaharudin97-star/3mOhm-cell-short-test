@@ -5,7 +5,13 @@
 import socket
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from src import config
-from src.drivers.visa_utils import PYVISA_AVAILABLE, pyvisa, _visa_interface_tag, _open_visa_resource
+from src.drivers.visa_utils import (
+    PYVISA_AVAILABLE,
+    pyvisa,
+    _visa_interface_tag,
+    _open_visa_resource,
+    list_visa_resources,
+)
 from src.drivers.psu import _match_psu_profile
 
 logger = config.get_logger(__name__)
@@ -114,10 +120,14 @@ def auto_detect_real_equipment(gp10_port=config.DEFAULT_GP10_PORT):
         rm = None
         try:
             rm = pyvisa.ResourceManager()
-            try:
-                visa_resources = list(rm.list_resources("?*::INSTR"))
-            except Exception:
-                visa_resources = list(rm.list_resources())
+            visa_resources = list_visa_resources(
+                rm=rm, patterns=("USB?*::INSTR", "GPIB?*::INSTR", "?*::INSTR")
+            )
+            if not visa_resources:
+                try:
+                    visa_resources = list(rm.list_resources())
+                except Exception:
+                    visa_resources = []
             logs.append(f"  [VISA] Discovered {len(visa_resources)} resource(s): {visa_resources}")
 
             for res in visa_resources:
@@ -134,23 +144,18 @@ def auto_detect_real_equipment(gp10_port=config.DEFAULT_GP10_PORT):
                     except Exception:
                         idn = ""
 
-                    # Fallback to legacy HP-IB ID? query on GPIB if *IDN? fails or returns empty
-                    if not idn and is_gpib:
-                        try:
-                            inst.timeout = 1000
-                            idn = inst.query("ID?").strip()
-                            if idn:
-                                logs.append(f"  {tag} {res} -> Legacy ID?: {idn}")
-                        except Exception:
-                            idn = ""
-                    elif idn:
+                    if idn:
                         logs.append(f"  {tag} {res} -> *IDN?: {idn}")
 
                     if idn:
                         idn_up = idn.upper()
                         matched_psu = _match_psu_profile(idn)
 
-                        if ("MSO6104" in idn_up) or ("DSOX2024" in idn_up) or (
+                        scope_tokens = (
+                            "DSO-X", "DSOX", "MSO-X", "MSOX",
+                            "MSO6104", "2024A", "6104A", "INFINIIVISION",
+                        )
+                        if any(tok in idn_up for tok in scope_tokens) or (
                             ("MSO" in idn_up or "DSO" in idn_up) and ("KEYSIGHT" in idn_up or "AGILENT" in idn_up)
                         ):
                             prof = "Keysight InfiniiVision (MSO6104A / DSOX2024A)"

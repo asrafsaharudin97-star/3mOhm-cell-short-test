@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import messagebox
 
 from src import config
+from src.drivers.visa_utils import sanitize_visa_address
 from src.drivers.hardware_sim import SimulatedHardware
 from src.drivers.hardware_real import RealHardware
 from src.core.test_engine import AutomationEngine
@@ -45,20 +46,20 @@ def on_verify_equipment(app):
         shunt_ratio = config.SHUNT_RATIO_A_PER_MV
 
     cfg = {
-        "chamber_gpib": app.var_ch_gpib.get().strip(),
+        "chamber_gpib": sanitize_visa_address(app.var_ch_gpib.get()),
         "psu_profile": app.var_psu_profile.get(),
         "psu_channel": int(app.var_psu_ch.get() or 1),
-        "psu_gpib": app.var_psu_gpib.get().strip(),
+        "psu_gpib": sanitize_visa_address(app.var_psu_gpib.get()),
         "inj_psu_profile": app.var_inj_psu_profile.get(),
         "inj_psu_channel": int(app.var_inj_psu_ch.get() or 1),
-        "inj_psu_gpib": app.var_inj_psu_gpib.get().strip(),
+        "inj_psu_gpib": sanitize_visa_address(app.var_inj_psu_gpib.get()),
         "datalogger_profile": app.var_dl_profile.get(),
         "gp10_ip": app.var_gp10_ip.get().strip(),
         "gp10_port": gp10_port,
         "core_channels": [dict(c) for c in app.gp10_core_channels],
         "extra_channels": [dict(c) for c in app.gp10_extra_channels],
         "scope_profile": app.var_scope_profile.get(),
-        "scope_gpib": app.var_sc_gpib.get().strip(),
+        "scope_gpib": sanitize_visa_address(app.var_sc_gpib.get()),
     }
 
     app.is_verifying_hw = True
@@ -376,10 +377,10 @@ def on_start(app):
         "chamber_gpib": app.var_ch_gpib.get().strip(),
         "psu_profile": app.var_psu_profile.get(),
         "psu_channel": int(app.var_psu_ch.get() or 1),
-        "psu_gpib": app.var_psu_gpib.get().strip(),
+        "psu_gpib": sanitize_visa_address(app.var_psu_gpib.get()),
         "inj_psu_profile": app.var_inj_psu_profile.get(),
         "inj_psu_channel": int(app.var_inj_psu_ch.get() or 1),
-        "inj_psu_gpib": app.var_inj_psu_gpib.get().strip(),
+        "inj_psu_gpib": sanitize_visa_address(app.var_inj_psu_gpib.get()),
         "datalogger_profile": app.var_dl_profile.get(),
         "gp10_ip": app.var_gp10_ip.get().strip(),
         "gp10_port": app.var_gp10_port.get().strip(),
@@ -387,7 +388,7 @@ def on_start(app):
         "extra_channels": [dict(c) for c in app.gp10_extra_channels],
         "auto_config_gp10": app.var_auto_cfg_gp10.get(),
         "scope_profile": app.var_scope_profile.get(),
-        "scope_gpib": app.var_sc_gpib.get().strip(),
+        "scope_gpib": sanitize_visa_address(app.var_sc_gpib.get()),
         "scope_cfg": dict(app.scope_cfg),
         "admin_bypass": app.admin_bypass,
         "is_admin_unlocked": bool(app.is_admin_unlocked),

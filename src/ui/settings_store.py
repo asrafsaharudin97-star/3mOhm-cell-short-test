@@ -3,25 +3,38 @@
 # Local settings.json Persistence Helpers (Non-Sensitive Preferences)
 # =====================================================================
 from src import config
+from src.drivers.visa_utils import sanitize_visa_address
+
+
+def _persisted_visa(app, var):
+    cur = sanitize_visa_address(var.get())
+    last_map = getattr(app, "_last_valid_visa", None)
+    if cur:
+        if isinstance(last_map, dict):
+            last_map[id(var)] = cur
+        return cur
+    if isinstance(last_map, dict):
+        return last_map.get(id(var), "")
+    return ""
 
 
 def collect_persisted_settings(app):
     return {
         "use_chamber": bool(app.var_use_chamber.get()),
-        "chamber_gpib": app.var_ch_gpib.get().strip(),
+        "chamber_gpib": _persisted_visa(app, app.var_ch_gpib),
         "psu_profile": app.var_psu_profile.get(),
         "psu_channel": str(app.var_psu_ch.get()),
-        "psu_gpib": app.var_psu_gpib.get().strip(),
+        "psu_gpib": _persisted_visa(app, app.var_psu_gpib),
         "inj_psu_profile": app.var_inj_psu_profile.get(),
         "inj_psu_channel": str(app.var_inj_psu_ch.get()),
-        "inj_psu_gpib": app.var_inj_psu_gpib.get().strip(),
+        "inj_psu_gpib": _persisted_visa(app, app.var_inj_psu_gpib),
         "datalogger_profile": app.var_dl_profile.get(),
         "gp10_ip": app.var_gp10_ip.get().strip(),
         "gp10_port": app.var_gp10_port.get().strip(),
         "auto_config_dl": bool(app.var_auto_cfg_gp10.get()),
         "use_scope": bool(app.var_use_scope.get()),
         "scope_profile": app.var_scope_profile.get(),
-        "scope_gpib": app.var_sc_gpib.get().strip(),
+        "scope_gpib": _persisted_visa(app, app.var_sc_gpib),
         "core_channels": [dict(c) for c in app.gp10_core_channels],
         "extra_channels": [dict(c) for c in app.gp10_extra_channels],
         "operator": app.var_operator.get().strip(),
@@ -50,13 +63,20 @@ def load_persisted_settings(app, path=None):
         ("operator", app.var_operator),
         ("log_dir", app.var_log_dir),
     ]
+    visa_keys = {"chamber_gpib", "psu_gpib", "inj_psu_gpib", "scope_gpib"}
     for key, var in str_map:
         if key in data and isinstance(data[key], str):
-            var.set(data[key])
-    if data.get("psu_profile") in config.PSU_PROFILES:
-        app.var_psu_profile.set(data["psu_profile"])
-    if data.get("inj_psu_profile") in config.PSU_PROFILES:
-        app.var_inj_psu_profile.set(data["inj_psu_profile"])
+            val = sanitize_visa_address(data[key]) if key in visa_keys else data[key]
+            if key not in visa_keys or val:
+                var.set(val)
+                if key in visa_keys and hasattr(app, "_last_valid_visa"):
+                    app._last_valid_visa[id(var)] = val
+    if "psu_profile" in data:
+        psu_p = data["psu_profile"]
+        app.var_psu_profile.set(psu_p if psu_p in config.PSU_PROFILES else config.DEFAULT_PSU_PROFILE)
+    if "inj_psu_profile" in data:
+        inj_p = data["inj_psu_profile"]
+        app.var_inj_psu_profile.set(inj_p if inj_p in config.PSU_PROFILES else config.DEFAULT_PSU_PROFILE)
     if "datalogger_profile" in data:
         dl_p = data["datalogger_profile"]
         app.var_dl_profile.set(dl_p if dl_p in config.DATALOGGER_PROFILES else config.DEFAULT_DATALOGGER_PROFILE)

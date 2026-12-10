@@ -55,7 +55,7 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
   - `DEFAULT_CHAMBER_GPIB = "GPIB0::1::INSTR"` (Espec PDL-3J)
   - `DEFAULT_PSU_GPIB = "GPIB0::5::INSTR"` (MOSFET Gate PSU), `DEFAULT_INJ_PSU_GPIB = "GPIB0::6::INSTR"` (Injection PSU)
   - `DEFAULT_INJ_CURRENT_A = 10.0` (`1.0`–`50.0`), `DEFAULT_INJ_VOLT_LIMIT_V = 2.0` (`0.5`–`5.0`), `MAX_LOOP_RESISTANCE_MOHM = 3.0`, `MIN_DETECTED_INJ_CURRENT_A = 1.0`, `VERIFY_RES_SAMPLES = 10`
-  - `PSU_PROFILES`, `DEFAULT_PSU_PROFILE`, `DEFAULT_PSU_CHANNEL = 1` (supports Standard SCPI Single, Dual SCPI `E3647A`/`E3648A`, HP Legacy Single `6032A`/`6033A`, and HP Legacy Multi-Ch `6621A`/`6624A`)
+  - `PSU_PROFILES`, `DEFAULT_PSU_PROFILE`, `DEFAULT_PSU_CHANNEL = 1` (supports Standard SCPI Single and Dual SCPI `E3647A`/`E3648A`)
   - `DEFAULT_SCOPE_GPIB = "GPIB0::7::INSTR"` (Keysight MSO6104A, optional)
   - `DATALOGGER_PROFILES` & `DEFAULT_DATALOGGER_PROFILE = "Yokogawa GP10 / GP20 (SMARTDAC+)"` (with `short_name` and `get_datalogger_short_name()`; supports Yokogawa GP10/GP20 `34318` 4-digit and Yokogawa DX/FX1000 `34318` 3-digit)
   - `SCOPE_PROFILES` & `DEFAULT_SCOPE_PROFILE` (with `short_name` and `get_scope_short_name()` for dynamic GUI/popup/log labels)
@@ -86,7 +86,7 @@ The application automates the **3mOhm External Cell Short Circuit Test (IEC 6007
 - **`drivers/visa_utils.py`**: `PYVISA_AVAILABLE`, `_visa_interface_tag()`, `_open_visa_resource()` (USB/USBTMC, GPIB, TCPIP, ASRL).
 - **`drivers/datalogger.py`**: `_BaseTCPDatalogger` (persistent TCP + 1x auto-reconnect), `_BaseYokogawaDriver` (shared Yokogawa SR/FD0 driver differing only by `CH_DIGITS = 4` vs `3` and `MODEL_TAG`), `YokogawaGPDriver`, `YokogawaDXFXDriver`, `_create_datalogger_driver()`.
 - **`drivers/oscilloscope.py`**: `_resolve_scope_params()`, `KeysightInfiniiVisionScope`, `_create_scope_driver()`.
-- **`drivers/psu.py`**: `_BasePSUAdapter`, `SCPISinglePSU`, `SCPIDualPSU`, `HPLegacySinglePSU`, `HPLegacyMultiPSU`, `_create_psu_driver()`, `_match_psu_profile()`.
+- **`drivers/psu.py`**: `_BasePSUAdapter`, `SCPISinglePSU`, `SCPIDualPSU`, `_create_psu_driver()`, `_match_psu_profile()`.
 - **`drivers/autodetect.py`**: `_get_local_subnets()`, `_probe_tcp_port()`, `_drain_yokogawa_banner()`, `_identify_lan_datalogger()`, `auto_detect_real_equipment()`.
 
 ### `src/core/test_engine.py` + `src/core/resistance_engine.py` + `src/reporting/excel_report.py` (Block 3 — Automation State Machine & Excel Reporting)

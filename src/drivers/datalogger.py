@@ -30,25 +30,35 @@ class _BaseTCPDatalogger:
                 logger.debug("Datalogger socket close suppressed exception (%s:%s): %s", self.ip, self.port, exc)
             self.sock = None
 
+    def _post_connect_handshake(self, s):
+        # Gracefully handle Yokogawa GP10/GP20 optional initial connection banner / anonymous login
+        if self.port == 34318:
+            try:
+                s.settimeout(0.25)
+                banner = s.recv(512).decode("ascii", errors="ignore")
+                if banner and any(tok in banner.upper() for tok in ("LOGIN", "USER", "OPEN")):
+                    s.sendall(b"open anonymous\r\n")
+                    try:
+                        s.recv(512)
+                    except socket.timeout:
+                        pass
+            except socket.timeout:
+                pass
+            except Exception as exc:
+                logger.debug("Yokogawa banner drain suppressed exception (%s:%s): %s", self.ip, self.port, exc)
+
     def _ensure_socket(self):
         if self.sock is None:
             s = socket.create_connection((self.ip, self.port), timeout=3.0)
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            # Gracefully handle Yokogawa optional initial connection banner / anonymous login
-            if self.port == 34318:
+            try:
+                self._post_connect_handshake(s)
+            except Exception:
                 try:
-                    s.settimeout(0.25)
-                    banner = s.recv(512).decode("ascii", errors="ignore")
-                    if banner and any(tok in banner.upper() for tok in ("LOGIN", "USER", "OPEN")):
-                        s.sendall(b"open anonymous\r\n")
-                        try:
-                            s.recv(512)
-                        except socket.timeout:
-                            pass
-                except socket.timeout:
+                    s.close()
+                except Exception:
                     pass
-                except Exception as exc:
-                    logger.debug("Yokogawa banner drain suppressed exception (%s:%s): %s", self.ip, self.port, exc)
+                raise
             s.settimeout(2.5)
             self.sock = s
         return self.sock
@@ -228,10 +238,111 @@ class YokogawaGPDriver(_BaseYokogawaDriver):
 
 
 class YokogawaDXFXDriver(_BaseYokogawaDriver):
-    """Adapter: Yokogawa DX1000/DX2000 & FX1000 Series (TCP 34318, 3-digit channels)."""
+    """Adapter: Yokogawa DX1000/DX2000 & FX1000 Series (TCP 34260, 3-digit channels)."""
     PROFILE_NAME = "Yokogawa DX / FX1000 Series"
     MODEL_TAG = "DX/FX1000"
     CH_DIGITS = 3
+
+    @staticmethod
+    def _recv_handshake_reply(s):
+        raw = b""
+        while True:
+            chunk = s.recv(512)
+            if not chunk:
+                break
+            raw += chunk
+            if b"\r\n" in raw or b"\n" in raw:
+                break
+        return raw.decode("ascii", errors="ignore")
+
+    def _post_connect_handshake(self, s):
+        """Perform Yokogawa DX/FX1000 plain-text ASCII login handshake (admin/0, fallback user/empty)."""
+        # 1. Drain initial login prompt banner (e.g. E1 402 "Select username from 'admin' or 'user'.")
+        try:
+            s.settimeout(0.5)
+            self._recv_handshake_reply(s)
+        except socket.timeout:
+            pass
+        except Exception as exc:
+            logger.debug("DX/FX1000 banner drain suppressed exception (%s:%s): %s", self.ip, self.port, exc)
+
+        last_resp = ""
+        for username, password in (("admin", "0"), ("user", "")):
+            s.settimeout(2.0)
+            s.sendall(f"{username}\r\n".encode("ascii"))
+            resp = self._recv_handshake_reply(s)
+            resp_up = resp.strip().upper()
+            last_resp = resp.strip()
+
+            if resp_up.startswith(("E0", "EA")):
+                # Direct login success (no password line required)
+                return
+
+            if resp_up.startswith(("E1 403", "E1 404")):
+                # Username rejected or session limit reached -> try fallback user
+                continue
+
+            # Password prompt (not E0/EA and not E1 403/404) -> send password line
+            s.sendall(f"{password}\r\n".encode("ascii"))
+            pw_resp = self._recv_handshake_reply(s)
+            pw_up = pw_resp.strip().upper()
+            last_resp = pw_resp.strip()
+            if pw_up.startswith(("E0", "EA")):
+                return
+        raise RuntimeError(
+            f"{self.MODEL_TAG} ASCII login failed ({self.ip}:{self.port}) -> Response: '{last_resp}'"
+        )
+
+    _VOLT_SPAN_SCALE = {
+        "20mV": 100.0,
+        "60mV": 100.0,
+        "200mV": 100.0,
+        "2V": 1000.0,
+        "6V": 1000.0,
+        "20V": 100.0,
+        "50V": 100.0,
+        "100V": 100.0,
+    }
+
+    @classmethod
+    def format_range_cmd(cls, ch_cfg):
+        raw_ch = str(ch_cfg["ch"]).strip().upper().replace("CH", "")
+        ch_num = str(int(raw_ch)) if raw_ch.isdigit() else raw_ch
+        mode_raw = str(ch_cfg["mode"]).strip().upper()
+        if "TC" in mode_raw:
+            mode = "TC"
+        elif any(tok in mode_raw for tok in ("DCV", "VOLT", "V")):
+            mode = "VOLT"
+        else:
+            mode = mode_raw
+
+        rng = str(ch_cfg.get("range") or (config.DEFAULT_TC_TYPE if mode == "TC" else "6V")).strip()
+        if mode == "VOLT" and rng == "1V":
+            rng = "2V"
+        span = ch_cfg.get("span") or config.get_default_gp10_span(mode, rng)
+        scale = 10.0 if mode == "TC" else cls._VOLT_SPAN_SCALE.get(rng, 1000.0)
+        lo_int = int(round(float(span[0]) * scale))
+        hi_int = int(round(float(span[1]) * scale))
+        return f"SR{ch_num},{mode},{rng},{lo_int},{hi_int}"
+
+    def configure_channels(self, core_channels, extra_channels):
+        en_extras = [c for c in extra_channels if c.get("enabled", True)]
+        all_channels = list(core_channels) + en_extras
+        for ch_cfg in all_channels:
+            cmd = self.format_range_cmd(ch_cfg)
+            ack = self._send_query((cmd + "\r\n").encode("ascii"), end_marker=b"\r\n").strip()
+            if "E0" not in ack:
+                raise RuntimeError(f"{self.MODEL_TAG} rejected '{cmd}' -> Response: '{ack}'")
+        return f"{self.MODEL_TAG} CONFIGURED ({self.ip}:{self.port}) -> 4 Primary + {len(en_extras)} Extra (E0 OK)."
+
+    def close(self):
+        if self.sock is not None:
+            try:
+                self.sock.settimeout(0.5)
+                self.sock.sendall(b"quit\r\n")
+            except Exception as exc:
+                logger.debug("DX/FX1000 quit command suppressed exception (%s:%s): %s", self.ip, self.port, exc)
+        super().close()
 
 
 def _create_datalogger_driver(profile_name, ip, port):

@@ -19,8 +19,6 @@ from src.drivers.psu import (
     _BasePSUAdapter,
     SCPISinglePSU,
     SCPIDualPSU,
-    HPLegacySinglePSU,
-    HPLegacyMultiPSU,
     _create_psu_driver,
     _match_psu_profile,
 )

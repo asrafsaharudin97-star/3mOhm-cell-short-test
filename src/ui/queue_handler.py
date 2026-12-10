@@ -118,17 +118,19 @@ def poll_queue(app):
                 if isinstance(item, dict) and item.get("address")
             ]
 
-            def _ordered_vals(primary_addr, fallback_default):
+            from src.drivers.visa_utils import NO_VISA_PLACEHOLDER
+
+            def _ordered_vals(primary_addr):
                 vals = []
-                for a in ([primary_addr] if primary_addr else []) + all_visa + [fallback_default]:
-                    if a and a not in vals:
+                for a in ([primary_addr] if primary_addr else []) + all_visa:
+                    if a and a != NO_VISA_PLACEHOLDER and a not in vals:
                         vals.append(a)
-                return vals
+                return vals if vals else [NO_VISA_PLACEHOLDER]
 
             if app.var_use_chamber.get():
                 ch = res.get("chamber", {})
                 ch_addr = ch.get("address", "") if ch.get("found") else ""
-                app.ent_ch_gpib.config(values=_ordered_vals(ch_addr, config.DEFAULT_CHAMBER_GPIB))
+                app.ent_ch_gpib.config(values=_ordered_vals(ch_addr))
                 if ch_addr:
                     app.var_ch_gpib.set(ch_addr)
                     app._set_badge(app.badge_chamber, "OK")
@@ -139,7 +141,7 @@ def poll_queue(app):
 
             psu = res.get("psu", {})
             psu_addr = (psu.get("address") or psu.get("addr") or "") if psu.get("found") else ""
-            app.ent_psu_gpib.config(values=_ordered_vals(psu_addr, config.DEFAULT_PSU_GPIB))
+            app.ent_psu_gpib.config(values=_ordered_vals(psu_addr))
             if psu_addr:
                 det_psu_prof = psu.get("psu_profile") or psu.get("profile")
                 if det_psu_prof in config.PSU_PROFILES:
@@ -152,7 +154,7 @@ def poll_queue(app):
 
             inj_psu = res.get("inj_psu", {})
             inj_addr = (inj_psu.get("address") or inj_psu.get("addr") or "") if inj_psu.get("found") else ""
-            app.ent_inj_psu_gpib.config(values=_ordered_vals(inj_addr, config.DEFAULT_INJ_PSU_GPIB))
+            app.ent_inj_psu_gpib.config(values=_ordered_vals(inj_addr))
             if config.is_verify_resistance_mode(app.var_mode.get()):
                 if inj_addr:
                     det_inj_prof = inj_psu.get("psu_profile") or inj_psu.get("profile")
@@ -181,7 +183,7 @@ def poll_queue(app):
             if app.var_use_scope.get():
                 sc = res.get("scope", {})
                 sc_addr = sc.get("address", "") if sc.get("found") else ""
-                app.ent_sc_gpib.config(values=_ordered_vals(sc_addr, config.DEFAULT_SCOPE_GPIB))
+                app.ent_sc_gpib.config(values=_ordered_vals(sc_addr))
                 if sc_addr:
                     if sc.get("profile") in config.SCOPE_PROFILES:
                         app.var_scope_profile.set(sc["profile"])

@@ -1094,6 +1094,10 @@ class Test09CustomTemperatureSafety(unittest.TestCase):
         root.withdraw()
         try:
             app = main_gui.CellShortGUI(root)
+            app.var_use_chamber.set(True)
+            app._on_toggle_chamber()
+            app.var_temp_preset.set(next(iter(config.TEMP_PRESETS.keys())))
+            app._on_temp_preset_changed()
             vals = list(app.cmb_temp_preset["values"])
             self.assertIn(config.TEMP_PRESET_CUSTOM, vals)
             for k in config.TEMP_PRESETS.keys():
@@ -1550,6 +1554,7 @@ class Test15SettingsPersistence(unittest.TestCase):
             try:
                 app = main_gui.CellShortGUI(root)
                 app._settings_path = cfg_path
+                app.gp10_core_channels = [dict(c) for c in config.DEFAULT_GP10_CORE_CHANNELS]
                 app.var_gp10_ip.set("10.0.0.42")
                 app.var_operator.set("Farah")
                 app.var_return_ambient.set(True)
@@ -1818,6 +1823,248 @@ class Test18EarlyCurrentDropFailCriterion(unittest.TestCase):
                 dry_params, 100.0, 23.0, "Scope", [], None, None, lambda *_a, **_k: None
             )
         self.assertIn("PASS", verdict_dry.upper())
+
+
+class Test19USBTMCScopeSupport(unittest.TestCase):
+    def test_usbtmc_scope_detection_and_clean_terminations(self):
+        from src.drivers import autodetect, visa_utils
+        from src.drivers.visa_utils import _open_visa_resource, _visa_interface_tag, list_visa_resources
+
+        usb_addr = "USB0::0x0957::0x1796::MY52160693::INSTR"
+        self.assertEqual(_visa_interface_tag(usb_addr), "[USB]")
+
+        class _FakeUSBInst:
+            def __init__(self):
+                self.timeout = None
+                self.read_termination = None
+                self.write_termination = None
+                self.closed = False
+
+            def query(self, cmd):
+                if cmd == "*IDN?":
+                    return "AGILENT TECHNOLOGIES,DSO-X 2024A,MY52160693,02.35.2013061800"
+                return ""
+
+            def close(self):
+                self.closed = True
+
+        class _FakeRM:
+            def __init__(self):
+                self.opened = {}
+
+            def list_resources(self, query="?*::INSTR"):
+                if str(query).upper().startswith("GPIB"):
+                    raise RuntimeError("GPIB0 interface not present")
+                return (usb_addr,)
+
+            def open_resource(self, addr):
+                inst = _FakeUSBInst()
+                self.opened[addr] = inst
+                return inst
+
+            def close(self):
+                pass
+
+        rm = _FakeRM()
+        inst = _open_visa_resource(rm, usb_addr, timeout_ms=5000)
+        self.assertEqual(inst.timeout, 5000)
+        self.assertEqual(inst.read_termination, "\n")
+        self.assertEqual(inst.write_termination, "\n")
+
+        # Missing GPIB0 must never block USBTMC discovery in list_visa_resources()
+        with mock.patch.object(visa_utils, "PYVISA_AVAILABLE", True):
+            discovered = list_visa_resources(rm=rm, patterns=("USB?*::INSTR", "GPIB?*::INSTR"))
+        self.assertEqual(discovered, [usb_addr])
+
+        fake_pyvisa = mock.MagicMock()
+        fake_pyvisa.ResourceManager.return_value = _FakeRM()
+        with mock.patch.object(autodetect, "PYVISA_AVAILABLE", True), \
+             mock.patch.object(autodetect, "pyvisa", fake_pyvisa), \
+             mock.patch.object(visa_utils, "PYVISA_AVAILABLE", True), \
+             mock.patch.object(autodetect, "_get_local_subnets", return_value=[]):
+            res = autodetect.auto_detect_real_equipment()
+
+        self.assertTrue(res["scope"]["found"])
+        self.assertEqual(res["scope"]["address"], usb_addr)
+        self.assertEqual(res["scope"]["tag"], "[USB]")
+        self.assertIn("DSO-X 2024A", res["scope"]["info"])
+        self.assertEqual(res["scope"]["profile"], config.DEFAULT_SCOPE_PROFILE)
+
+        # Settings save/load round-trip preserves full USBTMC address cleanly
+        tmp_dir = tempfile.mkdtemp(prefix="smoke_usb_cfg_")
+        try:
+            cfg_path = os.path.join(tmp_dir, "settings.json")
+            self.assertTrue(config.save_app_settings({"scope_gpib": usb_addr}, path=cfg_path))
+            loaded = config.load_app_settings(path=cfg_path)
+            self.assertEqual(loaded.get("scope_gpib"), usb_addr)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_live_only_visa_dropdowns_and_placeholder_guard(self):
+        import tkinter as tk
+        import main_gui
+        from src.drivers import visa_utils
+        from src.ui.settings_store import collect_persisted_settings
+
+        usb_addr = "USB0::0x0957::0x1796::MY52160693::INSTR"
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            app = main_gui.CellShortGUI(root)
+            app.var_mode.set(config.MODE_REAL_TEST)
+            app.var_sc_gpib.set(usb_addr)
+            app._last_valid_visa[id(app.var_sc_gpib)] = usb_addr
+
+            # 1) Offline startup reconciliation: box displays placeholder, dropdown has no ghost GPIB entries,
+            #    and settings.json preserves the previous valid saved address
+            with mock.patch.object(visa_utils, "list_visa_resources", return_value=[]):
+                vals = app._refresh_visa_dropdowns(reconcile_startup=True)
+            self.assertEqual(vals, [visa_utils.NO_VISA_PLACEHOLDER])
+            self.assertEqual(app.var_sc_gpib.get(), visa_utils.NO_VISA_PLACEHOLDER)
+            for cb in (app.ent_ch_gpib, app.ent_psu_gpib, app.ent_inj_psu_gpib, app.ent_sc_gpib):
+                self.assertEqual(list(cb.cget("values")), [visa_utils.NO_VISA_PLACEHOLDER])
+
+            collected = collect_persisted_settings(app)
+            self.assertEqual(collected["scope_gpib"], usb_addr)
+            self.assertNotEqual(collected["psu_gpib"], visa_utils.NO_VISA_PLACEHOLDER)
+
+            # 2) Online startup reconciliation: when saved address IS live, it is automatically displayed
+            with mock.patch.object(visa_utils, "list_visa_resources", return_value=[usb_addr]):
+                app._refresh_visa_dropdowns(reconcile_startup=True)
+            self.assertEqual(app.var_sc_gpib.get(), usb_addr)
+
+            # 3) _open_visa_resource rejects placeholder before calling rm.open_resource()
+            fake_rm = mock.MagicMock()
+            with self.assertRaises(ValueError) as ctx:
+                visa_utils._open_visa_resource(fake_rm, visa_utils.NO_VISA_PLACEHOLDER)
+            self.assertIn("MISSING / NOT DETECTED", str(ctx.exception))
+            fake_rm.open_resource.assert_not_called()
+        finally:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+
+
+class Test20YokogawaDXFXLoginHandshake(unittest.TestCase):
+    def test_dxfx_login_handshake_direct_e0_and_password_prompt_and_default_port(self):
+        from src.drivers.datalogger import YokogawaDXFXDriver
+
+        # Default port for DX / FX1000 Series is 34260, GP10/GP20 stays 34318
+        self.assertEqual(config.DATALOGGER_PROFILES["Yokogawa DX / FX1000 Series"]["default_port"], 34260)
+        self.assertEqual(config.DATALOGGER_PROFILES["Yokogawa GP10 / GP20 (SMARTDAC+)"]["default_port"], 34318)
+
+        fd0_payload = (
+            b"EA\r\n"
+            b"N 001 C   +0025.0\r\n"
+            b"N 002 C   +0026.0\r\n"
+            b"N 003 V   +0004.1\r\n"
+            b"N 004 mV  +0001.5\r\n"
+            b"EN\r\n"
+        )
+
+        class _MockDXSocket:
+            def __init__(self, reply_seq):
+                self.sent = []
+                self._replies = list(reply_seq)
+                self.closed = False
+
+            def setsockopt(self, *_a, **_k):
+                pass
+
+            def settimeout(self, _t):
+                pass
+
+            def sendall(self, data):
+                self.sent.append(data)
+
+            def recv(self, _n):
+                if not self._replies:
+                    return b""
+                nxt = self._replies.pop(0)
+                if isinstance(nxt, BaseException):
+                    raise nxt
+                return nxt
+
+            def close(self):
+                self.closed = True
+
+        # Case 1: Verified DX220 wire transcript:
+        #   E1 402 -> admin -> E0 -> SR1/SR3/SR4 config -> E0 -> FD0,001,004 -> EN -> quit
+        e1_402 = b'E1 402 "Select username from \'admin\' or \'user\'."\r\n'
+        cfg_channels = [
+            {"ch": "0001", "mode": "TC (Temp)", "range": "J", "span": (-50.0, 300.0)},
+            {"ch": "0003", "mode": "DCV (Volt)", "range": "6V", "span": (0.0, 6.0)},
+            {"ch": "0004", "mode": "DCV (Volt)", "range": "200mV", "span": (-200.0, 200.0)},
+        ]
+        sock1 = _MockDXSocket([e1_402, b"E0\r\n", b"E0\r\n", b"E0\r\n", b"E0\r\n", fd0_payload])
+        drv1 = YokogawaDXFXDriver("192.168.0.2", 34260)
+        with mock.patch("src.drivers.datalogger.socket.create_connection", return_value=sock1):
+            drv1.configure_channels(cfg_channels, [])
+            vals1 = drv1.read_channels(config.DEFAULT_GP10_CORE_CHANNELS, [])
+            drv1.close()
+        self.assertEqual(
+            sock1.sent,
+            [
+                b"admin\r\n",
+                b"SR1,TC,J,-500,3000\r\n",
+                b"SR3,VOLT,6V,0,6000\r\n",
+                b"SR4,VOLT,200mV,-20000,20000\r\n",
+                b"FD0,001,004\r\n",
+                b"quit\r\n",
+            ],
+        )
+        self.assertTrue(sock1.closed)
+        self.assertAlmostEqual(vals1["0001"], 25.0)
+        self.assertAlmostEqual(vals1["0004"], 1.5)
+
+        # Case 2: Fallback to user\r\n if admin returns E1 404 (session limit)
+        sock2 = _MockDXSocket([
+            e1_402,
+            b'E1 404 "No more logins at the specified level is acceptable."\r\n',
+            b"E0\r\n",
+            fd0_payload,
+        ])
+        drv2 = YokogawaDXFXDriver("192.168.0.2", 34260)
+        with mock.patch("src.drivers.datalogger.socket.create_connection", return_value=sock2):
+            vals2 = drv2.read_channels(config.DEFAULT_GP10_CORE_CHANNELS, [])
+            drv2.close()
+        self.assertEqual(sock2.sent, [b"admin\r\n", b"user\r\n", b"FD0,001,004\r\n", b"quit\r\n"])
+        self.assertAlmostEqual(vals2["0003"], 4.1)
+
+
+class Test21NoLegacyPSUSupport(unittest.TestCase):
+    def test_no_legacy_psu_profiles_and_stale_settings_fallback(self):
+        import tkinter as tk
+        import main_gui
+
+        for name in config.PSU_PROFILES:
+            self.assertNotIn("LEGACY", name.upper())
+
+        tmp_dir = tempfile.mkdtemp(prefix="smoke_psu_fb_")
+        try:
+            cfg_path = os.path.join(tmp_dir, "settings.json")
+            config.save_app_settings(
+                {
+                    "psu_profile": "Removed Legacy PSU Profile",
+                    "inj_psu_profile": "Removed Legacy Multi PSU Profile",
+                },
+                path=cfg_path,
+            )
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = main_gui.CellShortGUI(root)
+                app._settings_path = cfg_path
+                app._load_persisted_settings()
+                self.assertEqual(app.var_psu_profile.get(), config.DEFAULT_PSU_PROFILE)
+                self.assertEqual(app.var_inj_psu_profile.get(), config.DEFAULT_PSU_PROFILE)
+                for val in list(app.cmb_psu_profile.cget("values")) + list(app.cmb_inj_psu_profile.cget("values")):
+                    self.assertNotIn("LEGACY", str(val).upper())
+            finally:
+                root.destroy()
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

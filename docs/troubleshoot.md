@@ -16,9 +16,9 @@ Quick reference for diagnosing communication and connection faults across test i
 - **Connection refused / timeout:** Verify network reachability (`ping`), IP/subnet, and TCP port `34318` (ensure Windows Firewall allows outbound TCP `34318`); ensure logger is powered and not in an unrecoverable fault state.
 - **Missing or stale Channel readings:** Check active Channel configuration (`0001`–`0004` on GP10/GP20 or `001`–`004` on DX/FX1000), thermocouple/input wiring, and scan interval settings on the unit.
 
-## 4. Temperature Chamber (Espec PDL-3J) & DC / Injection PSUs (Keysight SCPI & HP Legacy)
+## 4. Temperature Chamber (Espec PDL-3J) & DC / Injection PSUs (Keysight SCPI)
 - **Chamber unreachable / no response:** Check GPIB cable/address (`GPIB0::1::INSTR`), controller alarm status, and chamber door/water/safety interlocks.
-- **PSU not responding / output stuck:** Verify VISA address/channel (`E3633A`/`E3632A`/`E3647A`/`E3648A` SCPI or `6032A`/`6033A`/`6621A`/`6624A` HP Legacy), check output state/protection trips, and ensure safe idle (`OFF`) state before re-testing.
+- **PSU not responding / output stuck:** Verify VISA address/channel (`E3633A`/`E3632A`/`E3647A`/`E3648A` SCPI), check output state/protection trips, and ensure safe idle (`OFF`) state before re-testing.
 
 ## 5. Escalation & Logs
 - Note the exact error message, timestamp, and active step from the System Event Log and test logs before escalating hardware faults.

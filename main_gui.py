@@ -110,6 +110,7 @@ class CellShortGUI:
 
         self._build_ui()
         self._load_persisted_settings()
+        self._refresh_visa_dropdowns(reconcile_startup=True)
         self._poll_after_id = self.root.after(200, self._poll_queue)
         self.root.bind("<Destroy>", self._on_root_destroy, add="+")
 

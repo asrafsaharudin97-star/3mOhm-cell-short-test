@@ -5,7 +5,7 @@
 import math
 import time
 from src import config
-from src.drivers.visa_utils import PYVISA_AVAILABLE, pyvisa, _open_visa_resource
+from src.drivers.visa_utils import PYVISA_AVAILABLE, pyvisa, _open_visa_resource, list_visa_resources  # noqa: F401
 from src.drivers.datalogger import _create_datalogger_driver
 from src.drivers.oscilloscope import _resolve_scope_params, _create_scope_driver, drain_scpi_errors, safe_visa_clear
 from src.drivers.psu import _create_psu_driver
@@ -86,7 +86,7 @@ class RealHardware:
         else:
             self.chamber = None
 
-        # 2. Programmable DC Power Supply (Adapter for SCPI Single/Dual & HP Legacy)
+        # 2. Programmable DC Power Supply (Adapter for SCPI Single/Dual)
         self.psu_gpib = cfg["psu_gpib"]
         self.psu_profile = cfg.get("psu_profile") or config.DEFAULT_PSU_PROFILE
         self.psu_channel = int(cfg.get("psu_channel") or config.DEFAULT_PSU_CHANNEL)
@@ -658,7 +658,8 @@ class RealHardware:
                 inst = self.inj_psu
 
             if not off_ok or inst is None:
-                msg = f"{role_label}: Failed to verify OUTP OFF on {gpib_addr}"
+                raw_resp = getattr(self.inj_psu_driver if is_inj else self.psu_driver, "last_verify_raw", None)
+                msg = f"{role_label}: Failed to verify OUTP OFF on {gpib_addr} (raw={raw_resp!r})"
                 logs.append(f"  [ERROR] {msg}")
                 return {"status": "ERROR", "detail": msg}
 
@@ -668,8 +669,6 @@ class RealHardware:
             except Exception as idn_exc:
                 logger.debug("%s *IDN? fallback check (%s): %s", role_label, gpib_addr, idn_exc)
                 idn = ""
-            if not idn and driver_id.startswith("hp_legacy"):
-                idn = inst.query("ID?").strip()
             if not idn:
                 msg = f"{role_label}: Empty identification response from {gpib_addr}"
                 logs.append(f"  [ERROR] {msg}")
