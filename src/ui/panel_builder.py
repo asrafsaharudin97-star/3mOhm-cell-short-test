@@ -148,9 +148,28 @@ def build_main_ui(app):
     app.ent_log_dir.bind("<FocusOut>", app._on_log_dir_changed, add="+")
     app._on_log_dir_changed()
 
+    ttk.Label(f1, text="Report Format:").grid(row=6, column=0, sticky="w")
+    app.var_report_format = tk.StringVar(value="xlsx")
+    app.btn_report_fmt = tk.Button(
+        f1,
+        text="Report: .xlsx",
+        font=("Segoe UI", 8, "bold"),
+        bg="#e9ecef",
+        fg="#212529",
+        activebackground="#dee2e6",
+        activeforeground="#212529",
+        relief=tk.GROOVE,
+        bd=1,
+        padx=6,
+        pady=1,
+        cursor="hand2",
+        command=app.on_toggle_report_format,
+    )
+    app.btn_report_fmt.grid(row=6, column=1, columnspan=2, padx=4, pady=2, sticky="ew")
+
     app.var_ff = tk.BooleanVar(value=True)
     app.chk_ff = ttk.Checkbutton(f1, text="Fast-Forward (Dry Test only)", variable=app.var_ff)
-    app.chk_ff.grid(row=6, column=0, columnspan=3, sticky="w", pady=2)
+    app.chk_ff.grid(row=7, column=0, columnspan=3, sticky="w", pady=2)
     app.chk_ff.grid_remove()
 
     # --- 2. Equipment Connections ---
@@ -392,6 +411,47 @@ def build_main_ui(app):
     )
     app.btn_cfg_scope.grid(row=15, column=0, columnspan=3, sticky="ew", pady=(2, 1))
 
+    app.var_scope_auto_capture = tk.BooleanVar(value=True)
+    app.is_capturing_scope = False
+    frm_scope_cap = ttk.Frame(f2)
+    frm_scope_cap.grid(row=16, column=0, columnspan=3, sticky="ew", pady=(1, 2))
+    frm_scope_cap.columnconfigure(0, weight=1)
+    frm_scope_cap.columnconfigure(1, weight=1)
+    frm_scope_cap.columnconfigure(2, weight=1)
+
+    app.btn_scope_auto = tk.Button(
+        frm_scope_cap,
+        text="Auto: ON",
+        font=("Segoe UI", 8, "bold"),
+        bg="#d3f9d8",
+        fg="#2b8a3e",
+        activebackground="#b2f2bb",
+        activeforeground="#2b8a3e",
+        relief=tk.GROOVE,
+        bd=1,
+        padx=4,
+        pady=1,
+        state=tk.DISABLED,
+        command=app.on_toggle_scope_auto_capture,
+    )
+    app.btn_scope_auto.grid(row=0, column=0, sticky="ew", padx=(0, 2))
+
+    app.btn_cap_png = ttk.Button(
+        frm_scope_cap,
+        text="cap.png",
+        command=lambda: app.on_manual_scope_capture("png"),
+        state=tk.DISABLED,
+    )
+    app.btn_cap_png.grid(row=0, column=1, sticky="ew", padx=2)
+
+    app.btn_cap_csv = ttk.Button(
+        frm_scope_cap,
+        text="cap.csv",
+        command=lambda: app.on_manual_scope_capture("csv"),
+        state=tk.DISABLED,
+    )
+    app.btn_cap_csv.grid(row=0, column=2, sticky="ew", padx=(2, 0))
+
     # --- 3. TEST PARAMETERS ---
     f3 = ttk.LabelFrame(left_inner, text="3. Test Parameters", padding=(6, 4))
     f3.pack(fill=tk.X, pady=2)
@@ -470,9 +530,49 @@ def build_main_ui(app):
 
     app.var_return_ambient = tk.BooleanVar(value=False)
     app.chk_return_ambient = ttk.Checkbutton(
-        f3, text="Return Chamber to 23°C After Test", variable=app.var_return_ambient
+        f3,
+        text="Return Chamber to 23°C After Test",
+        variable=app.var_return_ambient,
+        command=app._on_toggle_return_ambient,
     )
     app.chk_return_ambient.grid(row=12, column=0, columnspan=2, sticky="w", pady=1)
+
+    app.var_turn_off_chamber = tk.BooleanVar(value=False)
+    app.chk_turn_off_chamber = ttk.Checkbutton(
+        f3,
+        text="Turn Off Chamber After Test",
+        variable=app.var_turn_off_chamber,
+        command=app._on_toggle_turn_off_chamber,
+    )
+    app.chk_turn_off_chamber.grid(row=13, column=0, columnspan=2, sticky="w", pady=1)
+
+    # --- 4. CHAMBER RAMP TIME ---
+    f4_ramp = ttk.LabelFrame(left_inner, text="4. Chamber Ramp Time", padding=(6, 4))
+    f4_ramp.pack(fill=tk.X, pady=2)
+    app.frm_chamber_ramp_section = f4_ramp
+
+    frm_custom_ramp = ttk.Frame(f4_ramp)
+    frm_custom_ramp.pack(fill=tk.X, pady=(1, 2))
+    app.var_custom_ramp_enabled = tk.BooleanVar(value=False)
+    app.chk_custom_ramp = ttk.Checkbutton(
+        frm_custom_ramp,
+        text="Custom Ramp Time",
+        variable=app.var_custom_ramp_enabled,
+        command=app._on_toggle_custom_ramp,
+    )
+    app.chk_custom_ramp.pack(side=tk.LEFT)
+    app.var_ramp_hours = tk.IntVar(value=0)
+    app.spn_ramp_hours = ttk.Spinbox(
+        frm_custom_ramp, from_=0, to=48, textvariable=app.var_ramp_hours, width=3, state=tk.DISABLED
+    )
+    app.spn_ramp_hours.pack(side=tk.LEFT, padx=(6, 2))
+    ttk.Label(frm_custom_ramp, text="hr").pack(side=tk.LEFT, padx=(0, 4))
+    app.var_ramp_minutes = tk.IntVar(value=30)
+    app.spn_ramp_minutes = ttk.Spinbox(
+        frm_custom_ramp, from_=0, to=59, textvariable=app.var_ramp_minutes, width=3, state=tk.DISABLED
+    )
+    app.spn_ramp_minutes.pack(side=tk.LEFT, padx=(0, 2))
+    ttk.Label(frm_custom_ramp, text="min").pack(side=tk.LEFT)
 
     # --- RIGHT PANEL: STATUS, METRIC CARDS, SYSTEM EVENT LOG (BOTTOM) & LIVE PLOTS ---
     top_r = ttk.Frame(right)
@@ -564,6 +664,10 @@ def build_main_ui(app):
 
     # Attach plain-English hover tooltips to all key interactive controls
     ToolTip(app.cmb_mode, "Choose SIMULATION (Dry Test) to practice safely without hardware, or CELL/BATTERY SHORT TEST for live lab equipment.")
+    app._tt_report_fmt = ToolTip(
+        app.btn_report_fmt,
+        "Switch output format for all generated reports between Excel (.xlsx) and plain text (.txt) for PCs without Microsoft Excel.",
+    )
     ToolTip(app.btn_verify_hw, "Verify that all currently configured instruments respond and are ready before starting a test (does not change addresses).")
     ToolTip(app.btn_detect, "Scan LAN/VISA to discover and auto-fill instrument addresses (use for initial setup or when IPs change).")
     ToolTip(app.ent_ch_gpib, "Chamber VISA address (USB0::..., GPIB0::..., TCPIP0::..., or ASRL...). Pick from dropdown after Auto-Detect or type manually.")
@@ -587,11 +691,56 @@ def build_main_ui(app):
     ToolTip(app.chk_auto_cfg_dl, "Automatically pushes your configured channel ranges to the datalogger over LAN right before starting the test.")
     ToolTip(app.chk_use_scope, "Enable an optional GPIB oscilloscope to capture millisecond-scale initial peak short-circuit current and minimum voltage.")
     ToolTip(app.btn_cfg_scope, "Customize Horizontal Scale, per-Channel Vertical Scale (Active Channels only), probe ratio and Trigger Source/Slope/Level.")
+    app._tt_scope_auto = ToolTip(
+        app.btn_scope_auto,
+        "Toggle automatic oscilloscope capture during a test. When OFF, automatic scope arming and saving are skipped so you can capture manually.",
+    )
+    app._tt_cap_png = ToolTip(
+        app.btn_cap_png,
+        "Manually capture the current oscilloscope screen image (.png) immediately and save it to the oscilloscope folder in test_logs.",
+    )
+    app._tt_cap_csv = ToolTip(
+        app.btn_cap_csv,
+        "Manually capture the current oscilloscope waveform data (.csv) immediately and save it to the oscilloscope folder in test_logs.",
+    )
     ToolTip(app.ent_pre_short, "Safe baseline logging countdown (seconds) before firing the MOSFET. Allows clean pre-short baseline recording.")
     ToolTip(app.ent_short_dur, f"Active MOSFET short-circuit duration in minutes ({config.MIN_SHORT_DURATION_MIN:g} to {config.MAX_SHORT_DURATION_MIN:g} min; decimals allowed, e.g., 0.5 = 30s).")
     ToolTip(app.ent_custom_temp, f"Custom chamber target temperature in °C (allowed safety range: {config.MIN_TEST_TEMP_C:.0f} to {config.MAX_TEST_TEMP_C:.0f} °C).")
     ToolTip(app.chk_cutoff, "Safety: Immediately turns MOSFET PSU OFF and marks FAIL if Cell Temp (or any safety-checked TC) exceeds 130°C.")
-    ToolTip(app.chk_return_ambient, "Optional post-test chamber safety: commands the chamber setpoint back to 23.0°C after the test finishes.")
+    app._tt_return_ambient = ToolTip(
+        app.chk_return_ambient,
+        "How to use: Check this box (enabled when Test Temp is not Normal 23.0°C) for safe post-test cooldown; "
+        "selecting it automatically unchecks 'Turn Off Chamber After Test' so conflicting commands cannot be sent. "
+        "What happens: Once the test finishes, the chamber stays powered ON and automatically returns to a safe "
+        "23.0°C ambient temperature. If neither box is checked, the chamber holds its current test temperature.",
+    )
+    app._tt_turn_off_chamber = ToolTip(
+        app.chk_turn_off_chamber,
+        "How to use: Check this box to shut down the chamber after testing; selecting it automatically unchecks "
+        "'Return Chamber to 23°C After Test' so only one post-test safety action runs. "
+        "What happens: Once the test finishes, the controller immediately turns off chamber heating/cooling. "
+        "If neither box is checked, the chamber remains running at its current setpoint.",
+    )
+    app._tt_custom_ramp = ToolTip(
+        app.chk_custom_ramp,
+        "How to use: Check this box to enable the 'hr' and 'min' inputs and set a custom chamber ramp duration; "
+        "leave unchecked to use the default chamber ramping rule. "
+        "What happens: When checked, the chamber ramps linearly from its current temperature to the target setpoint "
+        "over the exact hours and minutes set (with automatic timeout adjustment and active safety cutoffs) before "
+        "soaking. When unchecked, the chamber ramps immediately using the standard default rule.",
+    )
+    app._tt_ramp_hours = ToolTip(
+        app.spn_ramp_hours,
+        "How to use: First check 'Custom Ramp Time', then enter the desired ramp duration in hours (hr) and minutes (min). "
+        "What happens: The controller steps the chamber temperature smoothly across this exact total duration so it reaches "
+        "the target setpoint at the end of the set time (setting 0 hr 0 min commands the target setpoint immediately).",
+    )
+    app._tt_ramp_minutes = ToolTip(
+        app.spn_ramp_minutes,
+        "How to use: First check 'Custom Ramp Time', then enter the desired ramp duration in hours (hr) and minutes (min). "
+        "What happens: The controller steps the chamber temperature smoothly across this exact total duration so it reaches "
+        "the target setpoint at the end of the set time (setting 0 hr 0 min commands the target setpoint immediately).",
+    )
     ToolTip(app.btn_start, "Start the automated 3mOhm Cell Short Circuit test sequence and begin real-time Excel/CSV logging.")
     ToolTip(app.btn_pause, "Pause or Resume the test. Safely turns MOSFET OFF while paused during Short Circuit and freezes the Soak Timer.")
     ToolTip(app.btn_stop, "EMERGENCY STOP: Immediately cuts MOSFET OFF, sets chamber to STANDBY, and saves all logged data to Excel.")

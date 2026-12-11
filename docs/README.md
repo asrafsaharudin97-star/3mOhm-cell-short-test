@@ -19,7 +19,18 @@ Desktop automation suite for the **3mOhm External Cell Short Circuit Test (IEC 6
 
 - **Live-Only VISA Discovery:** VISA address dropdowns (`Chamber PDL-3J`, `DC Power Supply`, `Injection PSU`, `Oscilloscope`) dynamically list only connected `USB` and `GPIB` VISA resources (displaying `(No VISA device detected)` when offline while preserving your last valid addresses in `settings.json`).
 - **Pre-Test Safety & Verification Gate:** Requires `✔ VERIFY EQUIPMENT` before live hardware runs, forces PSU `OUTP OFF` on startup/shutdown, enforces overheat auto cut-off (`> 130°C`), and includes a communication-loss watchdog.
-- **Automated Reporting:** Generates structured `.xlsx` reports with charts and raw data under `test_logs/` (`cell_short_test/`, `verify_internal_resistance/`, `oscilloscope/`, and `simulation/`).
+- **Automated & Plain-Text Reporting:** Generates structured `.xlsx` reports with charts and raw data under `test_logs/` (`cell_short_test/`, `verify_internal_resistance/`, `oscilloscope/`, and `simulation/`), or switches globally to Notepad-friendly UTF-8 CRLF tab-separated **`.txt`** reports via the **`Report: .xlsx` / `Report: .txt`** button in `1. Test Setup`.
+- **Oscilloscope Auto-Capture Toggle & Manual Capture:** Toggle automatic scope arming/saving (`Auto: ON` / `Auto: OFF`) or trigger immediate manual captures (`cap.png` / `cap.csv`) directly from the Equipment Connections panel.
+
+## Test Phases & Timers
+
+| Phase | Duration / Timer | Condition / Notes |
+|---|---|---|
+| **Chamber Ramping** | No fixed timer (hardware-dependent, typically a few min to ~15–30 min) | Runs until Chamber Temp (Channel 1) reaches target within **±5.0 °C** (for `23 °C`) or **±2.0 °C** (for all other targets). |
+| **Soaking** | Default **35.0 min** (configurable) | Live countdown starts automatically once Chamber Temp enters tolerance. |
+| **Pre-Short Delay** | Default **5.0 s** (configurable) | Records baseline data and arms oscilloscope (when `Auto: ON`) before firing MOSFET SSR. |
+| **Active Short Circuit** | Default **2.0 min** (`0.1`–`120.0 min`) | Runs for the configured duration or stops earlier on `PASS` debounce (`5.0 s`), `> 130 °C` auto cut-off, or Emergency Stop. |
+| **Verify Resistance (`< 3mOhm`)** | Brief warmup + measurement window (~10 samples) | Zero-arcing dual-PSU 4-wire loop resistance check (`< 3.0 mOhm`). |
 
 ## Project Structure
 

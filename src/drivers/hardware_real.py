@@ -596,7 +596,7 @@ class RealHardware:
             extra_data,
         )
 
-    def close(self):
+    def close(self, stop_chamber=True):
         # Safety: ALWAYS turn Injection PSU OFF first (zero-arcing), then MOSFET PSU OFF
         if self.inj_psu is not None:
             try:
@@ -608,7 +608,8 @@ class RealHardware:
                 self.set_mosfet_psu(0, 0, turn_on=False)
             except Exception as exc:
                 logger.debug("Close MOSFET OFF suppressed exception: %s", exc)
-        self.stop_chamber()
+        if stop_chamber:
+            self.stop_chamber()
         if self.dl_driver is not None:
             self.dl_driver.close()
             self.dl_driver = None

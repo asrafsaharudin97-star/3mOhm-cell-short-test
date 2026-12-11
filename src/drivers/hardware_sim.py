@@ -387,11 +387,12 @@ class SimulatedHardware:
             extra_data,
         )
 
-    def close(self):
+    def close(self, stop_chamber=True):
         # Safety: ALWAYS turn Injection PSU OFF first, then MOSFET PSU OFF
         self.verify_injection_psu_off()
         self.verify_psu_off()
-        self.chamber_running = False
+        if stop_chamber:
+            self.chamber_running = False
         self.use_chamber = True
         self.use_scope = False
 

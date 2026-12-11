@@ -571,13 +571,19 @@ APP_SETTINGS_ALLOWED_KEYS = frozenset({
     "gp10_port",
     "auto_config_dl",
     "use_scope",
+    "scope_auto_capture",
     "scope_profile",
     "scope_gpib",
     "core_channels",
     "extra_channels",
     "operator",
     "return_chamber_ambient",
+    "turn_off_chamber_after_test",
     "log_dir",
+    "report_format",
+    "chamber_custom_ramp_enabled",
+    "chamber_ramp_hours",
+    "chamber_ramp_minutes",
 })
 
 

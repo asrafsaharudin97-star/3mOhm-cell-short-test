@@ -74,8 +74,9 @@ def write_scope_csv(save_csv_path, t_arr, ch_data, shunt_ratio):
     header = ["Time_s", "Elapsed_s"] + [scope_csv_column_name(c) for c in chans]
     if curr_arr is not None:
         header.append("Current_A")
+    is_txt = str(save_csv_path).lower().endswith(".txt")
     with open(save_csv_path, "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
+        w = csv.writer(f, delimiter="\t", lineterminator="\r\n") if is_txt else csv.writer(f)
         w.writerow(header)
         for i in range(n_pts):
             row = [f"{t_arr[i]:.9g}", f"{t_arr[i] - t0_s:.9g}"]

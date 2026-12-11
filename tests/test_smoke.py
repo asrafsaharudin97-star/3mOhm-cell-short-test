@@ -2067,5 +2067,367 @@ class Test21NoLegacyPSUSupport(unittest.TestCase):
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+class Test22ScopeManualCaptureAndAutoToggle(unittest.TestCase):
+    def test_scope_buttons_tooltips_auto_toggle_and_manual_capture(self):
+        import tkinter as tk
+        import main_gui
+
+        tmp_dir = tempfile.mkdtemp(prefix="smoke_scope_man_")
+        try:
+            cfg_path = os.path.join(tmp_dir, "settings.json")
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = main_gui.CellShortGUI(root)
+                app._settings_path = cfg_path
+                app.var_log_dir.set(tmp_dir)
+                app.var_scope_auto_capture.set(True)
+                app._update_scope_auto_btn_style()
+                app.var_use_scope.set(True)
+                app._on_toggle_scope()
+
+                # 1) All 3 buttons exist with non-empty tooltips
+                self.assertEqual(app.btn_scope_auto.cget("text"), "Auto: ON")
+                self.assertEqual(app.btn_cap_png.cget("text"), "cap.png")
+                self.assertEqual(app.btn_cap_csv.cget("text"), "cap.csv")
+                self.assertTrue(bool(app._tt_scope_auto.text))
+                self.assertTrue(bool(app._tt_cap_png.text))
+                self.assertTrue(bool(app._tt_cap_csv.text))
+
+                # 2) Toggle Auto: ON -> Auto: OFF updates text/state and persists to settings.json
+                app.on_toggle_scope_auto_capture()
+                self.assertFalse(app.var_scope_auto_capture.get())
+                self.assertEqual(app.btn_scope_auto.cget("text"), "Auto: OFF")
+                loaded = config.load_app_settings(path=cfg_path)
+                self.assertIs(loaded.get("scope_auto_capture"), False)
+
+                # 3) Manual PNG & CSV capture in Simulation mode writes timestamped files to oscilloscope folder
+                app.var_mode.set(config.MODE_SIMULATION)
+                app.on_manual_scope_capture("png")
+                deadline = time.time() + 5.0
+                while app.is_capturing_scope and time.time() < deadline:
+                    app._poll_queue()
+                    time.sleep(0.05)
+                self.assertFalse(app.is_capturing_scope)
+
+                app.on_manual_scope_capture("csv")
+                deadline = time.time() + 5.0
+                while app.is_capturing_scope and time.time() < deadline:
+                    app._poll_queue()
+                    time.sleep(0.05)
+                self.assertFalse(app.is_capturing_scope)
+
+                sim_scope_dir = os.path.join(tmp_dir, config.LOG_SUBFOLDER_SIMULATION, config.LOG_SUBFOLDER_SCOPE)
+                pngs = glob.glob(os.path.join(sim_scope_dir, "manual_scope_*.png"))
+                csvs = glob.glob(os.path.join(sim_scope_dir, "manual_scope_*.csv"))
+                self.assertGreaterEqual(len(pngs), 1)
+                self.assertGreaterEqual(len(csvs), 1)
+            finally:
+                root.destroy()
+
+            # 4) Automated test skips automatic scope arming/capture when scope_auto_capture=False
+            q = queue.Queue()
+            eng = test_engine.AutomationEngine(q, threading.Event())
+            p = {
+                "mode": config.MODE_SIMULATION,
+                "sample_id": "AUTO_OFF_TEST",
+                "log_dir": tmp_dir,
+                "use_chamber": False,
+                "use_scope": True,
+                "scope_auto_capture": False,
+                "target_temp": 23.0,
+                "soak_min": 0.0,
+                "pre_short_delay_s": 0.0,
+                "mosfet_v": 12.0,
+                "shunt_ratio": 10.0,
+                "auto_cutoff": True,
+                "fast_forward": True,
+                "chamber_gpib": config.DEFAULT_CHAMBER_GPIB,
+                "psu_gpib": config.DEFAULT_PSU_GPIB,
+                "psu_profile": config.DEFAULT_PSU_PROFILE,
+                "psu_channel": 1,
+                "gp10_ip": config.DEFAULT_GP10_IP,
+                "gp10_port": config.DEFAULT_GP10_PORT,
+                "datalogger_profile": config.DEFAULT_DATALOGGER_PROFILE,
+                "scope_gpib": config.DEFAULT_SCOPE_GPIB,
+                "scope_profile": config.DEFAULT_SCOPE_PROFILE,
+                "gp10_core_channels": list(config.DEFAULT_GP10_CORE_CHANNELS),
+                "gp10_extra_channels": [],
+                "scope_cfg": dict(config.DEFAULT_SCOPE_CONFIG),
+            }
+            eng.run_sequence(p)
+            logs = []
+            while not q.empty():
+                tag, payload = q.get_nowait()
+                if tag == "LOG":
+                    logs.append(payload)
+            self.assertTrue(
+                any("auto-capture is OFF" in line for line in logs),
+                f"Expected Auto-Capture OFF log message, got: {logs}",
+            )
+            auto_pngs = glob.glob(os.path.join(tmp_dir, config.LOG_SUBFOLDER_SIMULATION, config.LOG_SUBFOLDER_SCOPE, "AUTO_OFF_TEST*_scope.png"))
+            self.assertEqual(auto_pngs, [])
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+class Test23GlobalTxtReportFormat(unittest.TestCase):
+    def test_report_format_toggle_persistence_and_txt_exports(self):
+        import tkinter as tk
+        import main_gui
+        from src.reporting import excel_report
+        from src.drivers.oscilloscope import write_scope_csv
+
+        tmp_dir = tempfile.mkdtemp(prefix="smoke_txt_rpt_")
+        try:
+            cfg_path = os.path.join(tmp_dir, "settings.json")
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = main_gui.CellShortGUI(root)
+                app._settings_path = cfg_path
+                app.var_report_format.set("xlsx")
+                app._update_report_format_btn_style()
+
+                # 1) Toggle button exists with non-empty tooltip, switches cleanly, persists to settings.json
+                self.assertEqual(app.btn_report_fmt.cget("text"), "Report: .xlsx")
+                self.assertTrue(bool(app._tt_report_fmt.text))
+
+                app.on_toggle_report_format()
+                self.assertEqual(app.var_report_format.get(), "txt")
+                self.assertEqual(app.btn_report_fmt.cget("text"), "Report: .txt")
+                loaded = config.load_app_settings(path=cfg_path)
+                self.assertEqual(loaded.get("report_format"), "txt")
+
+                # Locked while test is running
+                app.is_running = True
+                app.on_toggle_report_format()
+                self.assertEqual(app.var_report_format.get(), "txt")
+                app.is_running = False
+            finally:
+                root.destroy()
+
+            # 2) Main simulation test + scope waveform with report_format="txt" writes .txt (zero .xlsx)
+            q = queue.Queue()
+            eng = test_engine.AutomationEngine(q, threading.Event())
+            p = {
+                "mode": config.MODE_SIMULATION,
+                "sample_id": "TXT_FMT_CELL",
+                "log_dir": tmp_dir,
+                "report_format": "txt",
+                "use_chamber": False,
+                "use_scope": True,
+                "scope_auto_capture": True,
+                "target_temp": 23.0,
+                "soak_min": 0.0,
+                "pre_short_delay_s": 0.0,
+                "mosfet_v": 12.0,
+                "shunt_ratio": 10.0,
+                "auto_cutoff": True,
+                "fast_forward": True,
+                "chamber_gpib": config.DEFAULT_CHAMBER_GPIB,
+                "psu_gpib": config.DEFAULT_PSU_GPIB,
+                "psu_profile": config.DEFAULT_PSU_PROFILE,
+                "psu_channel": 1,
+                "gp10_ip": config.DEFAULT_GP10_IP,
+                "gp10_port": config.DEFAULT_GP10_PORT,
+                "datalogger_profile": config.DEFAULT_DATALOGGER_PROFILE,
+                "scope_gpib": config.DEFAULT_SCOPE_GPIB,
+                "scope_profile": config.DEFAULT_SCOPE_PROFILE,
+                "gp10_core_channels": list(config.DEFAULT_GP10_CORE_CHANNELS),
+                "gp10_extra_channels": [],
+                "scope_cfg": dict(config.DEFAULT_SCOPE_CONFIG),
+            }
+            eng.run_sequence(p)
+            done_info = None
+            while not q.empty():
+                tag, payload = q.get_nowait()
+                if tag == "DONE":
+                    done_info = payload
+            self.assertIsNotNone(done_info)
+            rpt_path = done_info.get("file_path", "")
+            self.assertTrue(rpt_path.endswith(".txt") and os.path.isfile(rpt_path))
+            with open(rpt_path, "rb") as fh:
+                raw_bytes = fh.read()
+            self.assertIn(b"\r\n", raw_bytes)
+            txt_body = raw_bytes.decode("utf-8")
+            self.assertIn("Sample ID: TXT_FMT_CELL", txt_body)
+            self.assertIn("\t", txt_body)
+
+            sim_dir = os.path.join(tmp_dir, config.LOG_SUBFOLDER_SIMULATION)
+            self.assertEqual(glob.glob(os.path.join(sim_dir, "*.xlsx")), [])
+            scope_txts = glob.glob(os.path.join(sim_dir, config.LOG_SUBFOLDER_SCOPE, "TXT_FMT_CELL*_scope.txt"))
+            self.assertGreaterEqual(len(scope_txts), 1)
+            scope_pngs = glob.glob(os.path.join(sim_dir, config.LOG_SUBFOLDER_SCOPE, "TXT_FMT_CELL*_scope.png"))
+            self.assertGreaterEqual(len(scope_pngs), 1)
+
+            # 3) Resistance .txt export + direct scope .txt tabular export
+            res_txt = os.path.join(tmp_dir, "res_check.txt")
+            out_res = excel_report.export_resistance_txt_report(
+                res_txt,
+                "",
+                ["Sample_No", "Resistance_mOhm"],
+                [[1, 1.85], [2, 1.90]],
+                {"sample_id": "LOOP_01", "mode": config.MODE_VERIFY_RES_REAL, "avg_mohm": 1.875, "verdict": "PASS"},
+            )
+            self.assertEqual(out_res, res_txt)
+            with open(res_txt, "r", encoding="utf-8") as fh:
+                res_body = fh.read()
+            self.assertIn("Sample ID: LOOP_01", res_body)
+            self.assertIn("Sample_No\tResistance_mOhm", res_body)
+
+            wf_txt = os.path.join(tmp_dir, "wf_out.txt")
+            write_scope_csv(wf_txt, [0.0, 0.001], {1: [4.2, 0.5], 2: [0.0, 0.01]}, 10.0)
+            with open(wf_txt, "rb") as fh:
+                wf_bytes = fh.read()
+            self.assertIn(b"\r\n", wf_bytes)
+            self.assertIn(b"Time_s\tElapsed_s\tCH1_Volt_V\tCH2_Shunt_V\tCurrent_A", wf_bytes)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+class Test24ChamberCustomRampTime(unittest.TestCase):
+    def test_custom_ramp_gui_persistence_and_engine_trajectory(self):
+        import tkinter as tk
+        import main_gui
+
+        tmp_dir = tempfile.mkdtemp(prefix="smoke_ramp_")
+        try:
+            cfg_path = os.path.join(tmp_dir, "settings.json")
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = main_gui.CellShortGUI(root)
+                app._settings_path = cfg_path
+                app.var_use_chamber.set(True)
+                app.var_custom_ramp_enabled.set(False)
+                app._on_toggle_chamber()
+
+                # 1) Custom Ramp Time resides in its own dedicated '4. Chamber Ramp Time' section
+                self.assertEqual(app.frm_chamber_ramp_section.cget("text"), "4. Chamber Ramp Time")
+                self.assertNotEqual(
+                    app.chk_custom_ramp.winfo_parent(),
+                    app.chk_return_ambient.winfo_parent(),
+                )
+                self.assertFalse(app.var_custom_ramp_enabled.get())
+                self.assertEqual(str(app.spn_ramp_hours.cget("state")), "disabled")
+                self.assertEqual(str(app.spn_ramp_minutes.cget("state")), "disabled")
+
+                # All 4 controls have non-empty tooltips explaining both usage and resulting behavior
+                for tt in (
+                    app._tt_custom_ramp,
+                    app._tt_ramp_hours,
+                    app._tt_ramp_minutes,
+                    app._tt_return_ambient,
+                    app._tt_turn_off_chamber,
+                ):
+                    self.assertIn("How to use:", str(tt.text))
+                    self.assertIn("What happens:", str(tt.text))
+
+                # 2) Mutual exclusivity between Return Chamber to 23C and Turn Off Chamber After Test
+                app.var_return_ambient.set(True)
+                app._on_toggle_return_ambient()
+                self.assertTrue(app.var_return_ambient.get())
+                self.assertFalse(app.var_turn_off_chamber.get())
+
+                app.var_turn_off_chamber.set(True)
+                app._on_toggle_turn_off_chamber()
+                self.assertTrue(app.var_turn_off_chamber.get())
+                self.assertFalse(app.var_return_ambient.get())
+
+                app.var_turn_off_chamber.set(False)
+                app._on_toggle_turn_off_chamber()
+                self.assertFalse(app.var_return_ambient.get())
+                self.assertFalse(app.var_turn_off_chamber.get())
+
+                # Conflicting saved settings (True for both) resolve safely to Return 23C only
+                config.save_app_settings(
+                    {"return_chamber_ambient": True, "turn_off_chamber_after_test": True},
+                    path=cfg_path,
+                )
+                app._load_persisted_settings()
+                self.assertTrue(app.var_return_ambient.get())
+                self.assertFalse(app.var_turn_off_chamber.get())
+
+                # 2) Checking enables hr/min and persists to settings.json
+                app.var_custom_ramp_enabled.set(True)
+                app.var_ramp_hours.set(1)
+                app.var_ramp_minutes.set(30)
+                app._on_toggle_custom_ramp()
+                self.assertEqual(str(app.spn_ramp_hours.cget("state")), "normal")
+                self.assertEqual(str(app.spn_ramp_minutes.cget("state")), "normal")
+                loaded = config.load_app_settings(path=cfg_path)
+                self.assertIs(loaded.get("chamber_custom_ramp_enabled"), True)
+                self.assertEqual(loaded.get("chamber_ramp_hours"), 1)
+                self.assertEqual(loaded.get("chamber_ramp_minutes"), 30)
+            finally:
+                root.destroy()
+
+            # 3) Engine default mode (unchecked) commands target directly
+            q1 = queue.Queue()
+            eng1 = test_engine.AutomationEngine(q1, threading.Event())
+            sent_sp1 = []
+            eng1.hw = mock.MagicMock()
+            eng1.hw.set_chamber_temp.side_effect = lambda sp: sent_sp1.append(sp)
+            eng1.hw.read_gp10_data.return_value = (25.0, 60.0, 4.1, 0.0, 0.0, {})
+            p_def = {
+                "target_temp": 60.0,
+                "fast_forward": True,
+                "chamber_custom_ramp_enabled": False,
+                "chamber_ramp_hours": 1,
+                "chamber_ramp_minutes": 30,
+            }
+            eng1.params = dict(p_def)
+            eng1._run_ramping(p_def, 0.0, 60.0, None, None, lambda *_a, **_k: None)
+            self.assertEqual(sent_sp1, [60.0])
+
+            # 4) Engine custom 0h 0m edge case (no ZeroDivisionError, commands target directly)
+            q2 = queue.Queue()
+            eng2 = test_engine.AutomationEngine(q2, threading.Event())
+            sent_sp2 = []
+            eng2.hw = mock.MagicMock()
+            eng2.hw.set_chamber_temp.side_effect = lambda sp: sent_sp2.append(sp)
+            eng2.hw.read_gp10_data.return_value = (25.0, 60.0, 4.1, 0.0, 0.0, {})
+            p_zero = {
+                "target_temp": 60.0,
+                "fast_forward": True,
+                "chamber_custom_ramp_enabled": True,
+                "chamber_ramp_hours": 0,
+                "chamber_ramp_minutes": 0,
+            }
+            eng2.params = dict(p_zero)
+            eng2._run_ramping(p_zero, 0.0, 60.0, None, None, lambda *_a, **_k: None)
+            self.assertEqual(sent_sp2, [60.0])
+
+            # 5) Engine custom controlled ramp (0h 1m = 60s) linearly steps setpoint 20C -> 40C -> 60C
+            q3 = queue.Queue()
+            eng3 = test_engine.AutomationEngine(q3, threading.Event())
+            sent_sp3 = []
+            eng3.hw = mock.MagicMock()
+            eng3.hw.set_chamber_temp.side_effect = lambda sp: sent_sp3.append(sp)
+            reads = iter([
+                (20.0, 20.0, 4.1, 0.0, 0.0, {}),
+                (40.0, 40.0, 4.1, 0.0, 0.0, {}),
+                (60.0, 60.0, 4.1, 0.0, 0.0, {}),
+            ])
+            eng3.hw.read_gp10_data.side_effect = lambda *_a, **_k: next(reads)
+            p_cust = {
+                "target_temp": 60.0,
+                "fast_forward": True,
+                "chamber_custom_ramp_enabled": True,
+                "chamber_ramp_hours": 0,
+                "chamber_ramp_minutes": 1,
+            }
+            eng3.params = dict(p_cust)
+            # Monotonic clock: init=0, step1(loop_start=0, now=0, sleep_check=0), step2(loop_start=30, now=30, sleep=30), step3(loop_start=60, now=60)
+            clk = iter([0.0, 0.0, 0.0, 0.0, 30.0, 30.0, 30.0, 60.0, 60.0, 60.0])
+            with mock.patch.object(test_engine.time, "monotonic", side_effect=lambda: next(clk, 60.0)), \
+                 mock.patch.object(eng3.stop_event, "wait", return_value=False):
+                eng3._run_ramping(p_cust, 0.0, 60.0, None, None, lambda *_a, **_k: None)
+            self.assertEqual(sent_sp3, [20.0, 40.0, 60.0])
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

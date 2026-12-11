@@ -237,6 +237,7 @@ class CellShortGUI:
             allow_temp = ch_on and (not self.is_running)
             self.cmb_temp_preset.config(state="readonly" if allow_temp else tk.DISABLED)
             self._sync_custom_temp_widget(params_enabled=not self.is_running)
+            self._sync_custom_ramp_widgets(params_enabled=not self.is_running)
             self.ent_soak.config(state=tk.NORMAL if ch_on else tk.DISABLED)
             self.ent_mv.config(state=tk.NORMAL)
             self.ent_shunt.config(state=tk.NORMAL)
@@ -248,6 +249,8 @@ class CellShortGUI:
             self.ent_dummy_curr.config(state=tk.NORMAL if is_dry else tk.DISABLED)
             self.chk_cutoff.config(state=tk.DISABLED if is_res else tk.NORMAL)
             self.chk_return_ambient.config(state=tk.NORMAL if (ch_on and not is_res) else tk.DISABLED)
+            if hasattr(self, "chk_turn_off_chamber"):
+                self.chk_turn_off_chamber.config(state=tk.NORMAL if (ch_on and not is_res) else tk.DISABLED)
         else:
             self.cmb_temp_preset.config(state=tk.DISABLED)
             self._sync_custom_temp_widget(params_enabled=False)
@@ -262,6 +265,9 @@ class CellShortGUI:
             self.ent_dummy_curr.config(state=tk.DISABLED)
             self.chk_cutoff.config(state=tk.DISABLED)
             self.chk_return_ambient.config(state=tk.DISABLED)
+            if hasattr(self, "chk_turn_off_chamber"):
+                self.chk_turn_off_chamber.config(state=tk.DISABLED)
+            self._sync_custom_ramp_widgets(params_enabled=False)
 
     def _on_mode_changed(self, _evt=None):
         mode = self.var_mode.get()
@@ -330,6 +336,8 @@ class CellShortGUI:
             self.ent_remarks.config(state=tk.NORMAL)
             self.ent_log_dir.config(state=tk.NORMAL)
             self.btn_browse.config(state=tk.NORMAL)
+            if hasattr(self, "btn_report_fmt"):
+                self.btn_report_fmt.config(state=tk.NORMAL)
             self.btn_detect.config(state=tk.NORMAL)
             self.btn_verify_hw.config(state=tk.NORMAL)
             self.btn_admin_auth.config(state=tk.NORMAL)
@@ -350,7 +358,7 @@ class CellShortGUI:
         else:
             for w in (
                 self.cmb_mode, self.ent_sample, self.ent_operator, self.ent_cell_model, self.ent_remarks,
-                self.ent_log_dir, self.btn_browse, self.chk_ff,
+                self.ent_log_dir, self.btn_browse, self.btn_report_fmt, self.chk_ff,
                 self.btn_detect, self.btn_verify_hw, self.btn_admin_auth, self.btn_test_chamber, self.chk_use_chamber, self.ent_ch_gpib,
                 self.cmb_psu_profile, self.ent_psu_gpib, self.cmb_psu_ch,
                 self.cmb_inj_psu_profile, self.ent_inj_psu_gpib, self.cmb_inj_psu_ch,
@@ -375,6 +383,45 @@ class CellShortGUI:
     def _on_temp_preset_changed(self, _evt=None):
         self._sync_custom_temp_widget()
 
+    def _sync_custom_ramp_widgets(self, params_enabled=None):
+        """Enable Custom Ramp Time checkbox when chamber is active; enable hr/min only when checked."""
+        if not hasattr(self, "chk_custom_ramp"):
+            return
+        if params_enabled is None:
+            params_enabled = not self.is_running
+        is_res = config.is_verify_resistance_mode(self.var_mode.get())
+        allow_chk = bool(params_enabled) and (not self.is_running) and self.var_use_chamber.get() and (not is_res)
+        self.chk_custom_ramp.config(state=tk.NORMAL if allow_chk else tk.DISABLED)
+        allow_spn = allow_chk and bool(self.var_custom_ramp_enabled.get())
+        self.spn_ramp_hours.config(state=tk.NORMAL if allow_spn else tk.DISABLED)
+        self.spn_ramp_minutes.config(state=tk.NORMAL if allow_spn else tk.DISABLED)
+
+    def _on_toggle_custom_ramp(self):
+        self._sync_custom_ramp_widgets()
+        self._save_persisted_settings()
+
+    def _on_toggle_return_ambient(self):
+        if getattr(self, "_syncing_post_test_chk", False):
+            return
+        self._syncing_post_test_chk = True
+        try:
+            if self.var_return_ambient.get() and hasattr(self, "var_turn_off_chamber"):
+                self.var_turn_off_chamber.set(False)
+            self._save_persisted_settings()
+        finally:
+            self._syncing_post_test_chk = False
+
+    def _on_toggle_turn_off_chamber(self):
+        if getattr(self, "_syncing_post_test_chk", False):
+            return
+        self._syncing_post_test_chk = True
+        try:
+            if self.var_turn_off_chamber.get() and hasattr(self, "var_return_ambient"):
+                self.var_return_ambient.set(False)
+            self._save_persisted_settings()
+        finally:
+            self._syncing_post_test_chk = False
+
     def _on_toggle_chamber(self):
         if self.is_running:
             return
@@ -382,9 +429,12 @@ class CellShortGUI:
         self.ent_ch_gpib.config(state=tk.NORMAL if enabled else tk.DISABLED)
         self.cmb_temp_preset.config(state="readonly" if enabled else tk.DISABLED)
         self._sync_custom_temp_widget(params_enabled=True)
+        self._sync_custom_ramp_widgets(params_enabled=True)
         self.ent_soak.config(state=tk.NORMAL if enabled else tk.DISABLED)
         is_res = config.is_verify_resistance_mode(self.var_mode.get())
         self.chk_return_ambient.config(state=tk.NORMAL if (enabled and not is_res) else tk.DISABLED)
+        if hasattr(self, "chk_turn_off_chamber"):
+            self.chk_turn_off_chamber.config(state=tk.NORMAL if (enabled and not is_res) else tk.DISABLED)
         if not enabled:
             self._set_badge(self.badge_chamber, "Disabled")
         elif self.badge_chamber.cget("text") == "Disabled":
@@ -400,10 +450,163 @@ class CellShortGUI:
         )
         self.ent_sc_gpib.config(state=tk.NORMAL if enabled else tk.DISABLED)
         self.btn_cfg_scope.config(state=tk.NORMAL if enabled else tk.DISABLED)
+        if hasattr(self, "btn_scope_auto"):
+            self.btn_scope_auto.config(state=tk.NORMAL if enabled else tk.DISABLED)
+        cap_state = tk.NORMAL if (enabled and not getattr(self, "is_capturing_scope", False)) else tk.DISABLED
+        for _btn in (getattr(self, "btn_cap_png", None), getattr(self, "btn_cap_csv", None)):
+            if _btn is not None:
+                _btn.config(state=cap_state)
         if not enabled:
             self._set_badge(self.badge_scope, "Disabled")
         elif self.badge_scope.cget("text") == "Disabled":
             self._set_badge(self.badge_scope, "--")
+
+    def _update_scope_auto_btn_style(self):
+        if not hasattr(self, "btn_scope_auto"):
+            return
+        is_on = bool(self.var_scope_auto_capture.get())
+        if is_on:
+            self.btn_scope_auto.config(
+                text="Auto: ON",
+                bg="#d3f9d8",
+                fg="#2b8a3e",
+                activebackground="#b2f2bb",
+                activeforeground="#2b8a3e",
+            )
+        else:
+            self.btn_scope_auto.config(
+                text="Auto: OFF",
+                bg="#fff3bf",
+                fg="#d9480f",
+                activebackground="#ffec99",
+                activeforeground="#d9480f",
+            )
+
+    def _update_report_format_btn_style(self):
+        if not hasattr(self, "btn_report_fmt"):
+            return
+        is_txt = self.var_report_format.get().strip().lower() == "txt"
+        if is_txt:
+            self.btn_report_fmt.config(
+                text="Report: .txt",
+                bg="#d0ebff",
+                fg="#1864ab",
+                activebackground="#a5d8ff",
+                activeforeground="#1864ab",
+            )
+        else:
+            self.btn_report_fmt.config(
+                text="Report: .xlsx",
+                bg="#e9ecef",
+                fg="#212529",
+                activebackground="#dee2e6",
+                activeforeground="#212529",
+            )
+
+    def on_toggle_report_format(self):
+        if self.is_running:
+            return
+        nxt = "txt" if self.var_report_format.get().strip().lower() != "txt" else "xlsx"
+        self.var_report_format.set(nxt)
+        self._update_report_format_btn_style()
+        self._save_persisted_settings()
+        self._append_log(f"Global report output format set to .{nxt}.")
+
+    def on_toggle_scope_auto_capture(self):
+        self.var_scope_auto_capture.set(not bool(self.var_scope_auto_capture.get()))
+        self._update_scope_auto_btn_style()
+        self._save_persisted_settings()
+        state_lbl = "ON" if self.var_scope_auto_capture.get() else "OFF"
+        self._append_log(f"Oscilloscope auto-capture set to {state_lbl}.")
+
+    def on_manual_scope_capture(self, kind="png"):
+        kind = str(kind or "png").strip().lower()
+        if kind not in ("png", "csv"):
+            return
+        if getattr(self, "is_capturing_scope", False):
+            self._append_log("Manual oscilloscope capture already in progress; please wait.")
+            return
+        mode = self.var_mode.get()
+        is_sim = (mode == config.MODE_SIMULATION)
+        from src.drivers.visa_utils import sanitize_visa_address, _open_visa_resource, PYVISA_AVAILABLE, pyvisa
+        sc_addr = sanitize_visa_address(self.var_sc_gpib.get())
+        if not is_sim and not sc_addr:
+            warn_msg = (
+                "No valid Oscilloscope VISA address selected. "
+                "Connect the oscilloscope and select its address before capturing."
+            )
+            self._append_log(f"Manual scope capture blocked: {warn_msg}")
+            messagebox.showwarning("Oscilloscope Not Connected", warn_msg)
+            return
+
+        base_log_dir = self.var_log_dir.get().strip() or config.DEFAULT_LOG_DIR
+        scope_dir = config.get_log_output_dir(base_log_dir, mode, is_scope=True)
+        os.makedirs(scope_dir, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        is_txt_fmt = (
+            hasattr(self, "var_report_format")
+            and self.var_report_format.get().strip().lower() == "txt"
+        )
+        ext = "png" if kind == "png" else ("txt" if is_txt_fmt else "csv")
+        out_path = os.path.join(scope_dir, f"manual_scope_{ts}.{ext}")
+        suffix = 1
+        while os.path.exists(out_path):
+            out_path = os.path.join(scope_dir, f"manual_scope_{ts}_{suffix}.{ext}")
+            suffix += 1
+
+        try:
+            shunt_ratio = float(self.var_shunt.get().strip())
+        except ValueError:
+            shunt_ratio = config.SHUNT_RATIO_A_PER_MV
+        sc_profile = self.var_scope_profile.get()
+        active_chs = config.get_active_scope_channels(self.scope_cfg) or [1, 2]
+
+        self.is_capturing_scope = True
+        for _btn in (getattr(self, "btn_cap_png", None), getattr(self, "btn_cap_csv", None)):
+            if _btn is not None:
+                _btn.config(state=tk.DISABLED)
+        self._append_log(f"Starting manual oscilloscope {ext.upper()} capture...")
+
+        def _cap_worker():
+            hw = None
+            try:
+                if is_sim:
+                    hw = SimulatedHardware(shunt_ratio=shunt_ratio)
+                    hw.scope_enabled = True
+                    hw.scope_armed = True
+                else:
+                    if not PYVISA_AVAILABLE:
+                        raise RuntimeError("Library 'pyvisa' not found. Install via: pip install pyvisa")
+                    hw = RealHardware(shunt_ratio=shunt_ratio)
+                    hw.scope_profile = sc_profile
+                    from src.drivers.oscilloscope import _create_scope_driver, safe_visa_clear
+                    hw.scope_driver = _create_scope_driver(sc_profile)
+                    hw.rm = pyvisa.ResourceManager()
+                    hw.scope = _open_visa_resource(hw.rm, sc_addr, timeout_ms=8000)
+                    safe_visa_clear(hw.scope)
+
+                if kind == "png":
+                    ok = bool(hw.capture_screenshot(out_path))
+                    if not ok:
+                        raise RuntimeError("Oscilloscope screenshot capture returned empty or failed.")
+                    msg = f"Manual oscilloscope PNG saved: {out_path}"
+                else:
+                    wf = hw.capture_waveform(active_chs, out_path)
+                    pts = wf.get("points", 0) if isinstance(wf, dict) else 0
+                    msg = f"Manual oscilloscope CSV saved ({pts} pts): {out_path}"
+                self.msg_queue.put(("MANUAL_SCOPE_CAP_DONE", (True, kind, out_path, msg)))
+            except Exception as exc:
+                self.msg_queue.put(
+                    ("MANUAL_SCOPE_CAP_DONE", (False, kind, out_path, f"Manual oscilloscope {ext.upper()} capture failed: {exc}"))
+                )
+            finally:
+                if hw is not None:
+                    try:
+                        hw.close()
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_cap_worker, daemon=True).start()
 
     def on_open_scope_setup(self):
         open_scope_setup_dialog(self)

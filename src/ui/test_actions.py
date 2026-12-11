@@ -198,6 +198,21 @@ def read_and_validate_test_params(app):
 
     return {
         "target_temp": target_temp,
+        "chamber_custom_ramp_enabled": (
+            bool(app.var_custom_ramp_enabled.get())
+            if hasattr(app, "var_custom_ramp_enabled")
+            else False
+        ),
+        "chamber_ramp_hours": (
+            max(0, min(48, int(app.var_ramp_hours.get())))
+            if hasattr(app, "var_ramp_hours")
+            else 0
+        ),
+        "chamber_ramp_minutes": (
+            max(0, min(59, int(app.var_ramp_minutes.get())))
+            if hasattr(app, "var_ramp_minutes")
+            else 30
+        ),
         "soak_min": soak_min,
         "mosfet_v": mosfet_v,
         "shunt_ratio": shunt_ratio,
@@ -206,6 +221,11 @@ def read_and_validate_test_params(app):
         "short_duration_s": short_duration_min * 60.0,
         "auto_cutoff": app.var_cutoff.get(),
         "return_chamber_ambient": bool(app.var_return_ambient.get()),
+        "turn_off_chamber_after_test": (
+            bool(app.var_turn_off_chamber.get())
+            if hasattr(app, "var_turn_off_chamber")
+            else False
+        ),
         "inj_current_a": inj_current_a,
         "inj_volt_limit": inj_volt_limit,
         "dummy_ocv_v": dummy_ocv_v,
@@ -356,7 +376,27 @@ def on_start(app):
         "cell_model": app.var_cell_model.get().strip(),
         "remarks": app.var_remarks.get().strip(),
         "log_dir": log_dir,
+        "report_format": (
+            app.var_report_format.get().strip().lower()
+            if hasattr(app, "var_report_format")
+            else "xlsx"
+        ),
         "target_temp": target_temp,
+        "chamber_custom_ramp_enabled": (
+            bool(app.var_custom_ramp_enabled.get())
+            if hasattr(app, "var_custom_ramp_enabled")
+            else False
+        ),
+        "chamber_ramp_hours": (
+            max(0, min(48, int(app.var_ramp_hours.get())))
+            if hasattr(app, "var_ramp_hours")
+            else 0
+        ),
+        "chamber_ramp_minutes": (
+            max(0, min(59, int(app.var_ramp_minutes.get())))
+            if hasattr(app, "var_ramp_minutes")
+            else 30
+        ),
         "soak_min": soak_min,
         "mosfet_v": mosfet_v,
         "shunt_ratio": shunt_ratio,
@@ -371,9 +411,15 @@ def on_start(app):
         "verify_duration_s": config.VERIFY_RES_DURATION_S,
         "use_chamber": app.var_use_chamber.get(),
         "use_scope": app.var_use_scope.get(),
+        "scope_auto_capture": bool(app.var_scope_auto_capture.get()) if hasattr(app, "var_scope_auto_capture") else True,
         "fast_forward": app.var_ff.get() and (not is_real),
         "auto_cutoff": app.var_cutoff.get(),
         "return_chamber_ambient": bool(app.var_return_ambient.get()),
+        "turn_off_chamber_after_test": (
+            bool(app.var_turn_off_chamber.get())
+            if hasattr(app, "var_turn_off_chamber")
+            else False
+        ),
         "chamber_gpib": app.var_ch_gpib.get().strip(),
         "psu_profile": app.var_psu_profile.get(),
         "psu_channel": int(app.var_psu_ch.get() or 1),

@@ -33,13 +33,40 @@ def collect_persisted_settings(app):
         "gp10_port": app.var_gp10_port.get().strip(),
         "auto_config_dl": bool(app.var_auto_cfg_gp10.get()),
         "use_scope": bool(app.var_use_scope.get()),
+        "scope_auto_capture": bool(getattr(app, "var_scope_auto_capture", None).get())
+        if getattr(app, "var_scope_auto_capture", None) is not None else True,
         "scope_profile": app.var_scope_profile.get(),
         "scope_gpib": _persisted_visa(app, app.var_sc_gpib),
         "core_channels": [dict(c) for c in app.gp10_core_channels],
         "extra_channels": [dict(c) for c in app.gp10_extra_channels],
         "operator": app.var_operator.get().strip(),
         "return_chamber_ambient": bool(app.var_return_ambient.get()),
+        "turn_off_chamber_after_test": (
+            bool(app.var_turn_off_chamber.get())
+            if hasattr(app, "var_turn_off_chamber")
+            else False
+        ),
         "log_dir": app.var_log_dir.get().strip(),
+        "report_format": (
+            app.var_report_format.get().strip().lower()
+            if hasattr(app, "var_report_format")
+            else "xlsx"
+        ),
+        "chamber_custom_ramp_enabled": (
+            bool(app.var_custom_ramp_enabled.get())
+            if hasattr(app, "var_custom_ramp_enabled")
+            else False
+        ),
+        "chamber_ramp_hours": (
+            int(app.var_ramp_hours.get())
+            if hasattr(app, "var_ramp_hours")
+            else 0
+        ),
+        "chamber_ramp_minutes": (
+            int(app.var_ramp_minutes.get())
+            if hasattr(app, "var_ramp_minutes")
+            else 30
+        ),
     }
 
 
@@ -89,12 +116,32 @@ def load_persisted_settings(app, path=None):
         app.var_auto_cfg_gp10.set(data["auto_config_dl"])
     if isinstance(data.get("use_scope"), bool):
         app.var_use_scope.set(data["use_scope"])
+    if isinstance(data.get("scope_auto_capture"), bool) and hasattr(app, "var_scope_auto_capture"):
+        app.var_scope_auto_capture.set(data["scope_auto_capture"])
+        if hasattr(app, "_update_scope_auto_btn_style"):
+            app._update_scope_auto_btn_style()
     if isinstance(data.get("return_chamber_ambient"), bool):
         app.var_return_ambient.set(data["return_chamber_ambient"])
+    if isinstance(data.get("turn_off_chamber_after_test"), bool) and hasattr(app, "var_turn_off_chamber"):
+        app.var_turn_off_chamber.set(data["turn_off_chamber_after_test"])
+    # Enforce mutual exclusivity on load: if both are True in an old config, prefer Return to 23C
+    if app.var_return_ambient.get() and hasattr(app, "var_turn_off_chamber") and app.var_turn_off_chamber.get():
+        app.var_turn_off_chamber.set(False)
     if isinstance(data.get("core_channels"), list) and len(data["core_channels"]) == len(config.DEFAULT_GP10_CORE_CHANNELS):
         app.gp10_core_channels = [dict(c) for c in data["core_channels"] if isinstance(c, dict)]
     if isinstance(data.get("extra_channels"), list):
         app.gp10_extra_channels = [dict(c) for c in data["extra_channels"] if isinstance(c, dict)]
+    if isinstance(data.get("report_format"), str) and hasattr(app, "var_report_format"):
+        rf = data["report_format"].strip().lower()
+        app.var_report_format.set("txt" if rf == "txt" else "xlsx")
+        if hasattr(app, "_update_report_format_btn_style"):
+            app._update_report_format_btn_style()
+    if isinstance(data.get("chamber_custom_ramp_enabled"), bool) and hasattr(app, "var_custom_ramp_enabled"):
+        app.var_custom_ramp_enabled.set(data["chamber_custom_ramp_enabled"])
+    if isinstance(data.get("chamber_ramp_hours"), (int, float)) and hasattr(app, "var_ramp_hours"):
+        app.var_ramp_hours.set(max(0, min(48, int(data["chamber_ramp_hours"]))))
+    if isinstance(data.get("chamber_ramp_minutes"), (int, float)) and hasattr(app, "var_ramp_minutes"):
+        app.var_ramp_minutes.set(max(0, min(59, int(data["chamber_ramp_minutes"]))))
     app._on_toggle_chamber()
     app._on_toggle_scope()
 

@@ -297,6 +297,17 @@ def poll_queue(app):
                 messagebox.showinfo(f"{sc_short} Configuration", msg)
             else:
                 messagebox.showerror(f"{sc_short} Configuration Error", msg)
+        elif tag == "MANUAL_SCOPE_CAP_DONE":
+            ok, _kind, _out_path, msg = payload
+            app.is_capturing_scope = False
+            enabled = bool(app.var_use_scope.get())
+            for _btn in (getattr(app, "btn_cap_png", None), getattr(app, "btn_cap_csv", None)):
+                if _btn is not None:
+                    _btn.config(state=tk.NORMAL if enabled else tk.DISABLED)
+            app._append_log(msg)
+            if not ok:
+                sc_short = config.get_scope_short_name(app.var_scope_profile.get())
+                messagebox.showerror(f"{sc_short} Manual Capture Error", msg)
         elif tag == "CRITICAL_ALERT":
             app._append_log(payload)
             app.root.after(

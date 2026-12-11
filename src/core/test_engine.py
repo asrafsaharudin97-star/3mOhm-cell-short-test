@@ -137,12 +137,17 @@ class AutomationEngine:
 
         base_log_dir = p.get("log_dir") or config.DEFAULT_LOG_DIR
         log_dir = config.get_log_output_dir(base_log_dir, p["mode"], is_scope=False)
+        auto_scope = bool(p.get("use_scope")) and bool(p.get("scope_auto_capture", True))
         scope_dir = (
             config.get_log_output_dir(base_log_dir, p["mode"], is_scope=True)
-            if p.get("use_scope")
+            if auto_scope
             else os.path.join(base_log_dir, config.LOG_SUBFOLDER_SCOPE)
         )
         is_dry = config.is_hardware_dry_run_mode(p["mode"])
+        custom_ramp_en = bool(p.get("chamber_custom_ramp_enabled", False))
+        ramp_hr = max(0, int(p.get("chamber_ramp_hours", 0) or 0))
+        ramp_min = max(0, int(p.get("chamber_ramp_minutes", 30) or 0))
+        ramp_mode_str = f"Custom ({ramp_hr}h {ramp_min}m)" if custom_ramp_en else "Default rule"
         if is_dry and p.get("is_admin_unlocked") is False:
             raise PermissionError("Hardware Dry-Run (PSU Dummy) requires Admin Login.")
         admin_bypass = bool(p.get("admin_bypass", False))
@@ -158,9 +163,10 @@ class AutomationEngine:
         p["short_duration_min"] = short_dur_min
         p["short_duration_s"] = short_dur_min * 60.0
         temp_tag = config.format_temp_tag(p["target_temp"]) if use_chamber else "AMB"
+        is_txt = str(p.get("report_format") or "xlsx").strip().lower() == "txt"
         base_name = f"{p['sample_id']}_DRYRUN_{temp_tag}_{ts_file}" if is_dry else f"{p['sample_id']}_{temp_tag}_{ts_file}"
-        recovery_csv_path = os.path.join(log_dir, f"{base_name}_recovery.csv")
-        xlsx_path = os.path.join(log_dir, f"{base_name}.xlsx")
+        recovery_csv_path = os.path.join(log_dir, f"{base_name}_recovery.{'txt' if is_txt else 'csv'}")
+        xlsx_path = os.path.join(log_dir, f"{base_name}.{'txt' if is_txt else 'xlsx'}")
 
         is_real = config.is_real_hardware_mode(p["mode"])
         if is_real:
@@ -219,12 +225,14 @@ class AutomationEngine:
         try:
             # 1. CONNECT & INITIAL SAFETY CHECK
             self._status("STEP 1/5: CONNECTING TO EQUIPMENT...", "#fff3bf", "#d9480f")
-            conn_msg = self.hw.connect(p, use_chamber=use_chamber, use_scope=p["use_scope"], use_inj_psu=is_dry)
+            conn_msg = self.hw.connect(p, use_chamber=use_chamber, use_scope=auto_scope, use_inj_psu=is_dry)
+            if p.get("use_scope") and not auto_scope:
+                self._log("Oscilloscope auto-capture is OFF — skipping automatic scope capture.")
             instrument_idns = self.hw.get_instrument_idns() if hasattr(self.hw, "get_instrument_idns") else {}
             self._log(conn_msg)
             if admin_bypass:
                 self._log("[ADMIN BYPASS] Running test with pre-check bypass enabled (safety shutdown remains active).")
-            self._log(f"Excel Output Target: {xlsx_path}")
+            self._log(f"Report Output Target: {xlsx_path}")
             self._log(
                 f"Configured Short-Circuit Duration: {p['short_duration_min']:g} min "
                 f"({p['short_duration_s']:.1f}s)"
@@ -241,7 +249,7 @@ class AutomationEngine:
                 self.hw.set_gp10_channel_map(core_channels, extra_channels)
 
             with open(recovery_csv_path, mode="w", newline="", encoding="utf-8") as f_csv:
-                writer = csv.writer(f_csv)
+                writer = csv.writer(f_csv, delimiter="\t", lineterminator="\r\n") if is_txt else csv.writer(f_csv)
                 writer.writerow(headers)
                 f_csv.flush()
 
@@ -316,6 +324,8 @@ class AutomationEngine:
                 # Post-test verified oscilloscope capture ONLY after PSU OUTP OFF is confirmed
                 if not p.get("use_scope"):
                     self._log("Scope capture skipped: Oscilloscope disabled.")
+                elif not auto_scope:
+                    self._log("Oscilloscope auto-capture is OFF — skipping automatic scope capture.")
                 elif has_recorded_data:
                     os.makedirs(scope_dir, exist_ok=True)
                     trig_ok = False
@@ -352,12 +362,12 @@ class AutomationEngine:
                         if not scope_unresponsive:
                             scope_triggered = "NO (Fallback Captured)"
                             png_path = os.path.join(scope_dir, f"{base_name}_scope_UNTRIGGERED.png")
-                            csv_path = os.path.join(scope_dir, f"{base_name}_scope_UNTRIGGERED.csv")
+                            csv_path = os.path.join(scope_dir, f"{base_name}_scope_UNTRIGGERED.{'txt' if is_txt else 'csv'}")
                     else:
                         scope_triggered = "YES"
                         self._log(f"[SCOPE] {trig_msg}")
                         png_path = os.path.join(scope_dir, f"{base_name}_scope.png")
-                        csv_path = os.path.join(scope_dir, f"{base_name}_scope.csv")
+                        csv_path = os.path.join(scope_dir, f"{base_name}_scope.{'txt' if is_txt else 'csv'}")
 
                     saved_scope_files = []
                     saved_scope_paths = []
@@ -410,20 +420,39 @@ class AutomationEngine:
                     if saved_scope_files:
                         scope_file_str = ", ".join(saved_scope_files)
                         scope_file_path = "\n".join(saved_scope_paths)
-                if use_chamber and bool(
+                turn_off_ch = bool(
+                    self.get_param("turn_off_chamber_after_test", p.get("turn_off_chamber_after_test", False))
+                )
+                ret_amb = bool(
                     self.get_param("return_chamber_ambient", p.get("return_chamber_ambient", False))
-                ):
+                )
+                if ret_amb and turn_off_ch:
+                    turn_off_ch = False
+                is_safety_abort = (
+                    self.stop_event.is_set()
+                    or "ABORTED" in str(verdict).upper()
+                    or "STOPPED" in str(verdict).upper()
+                    or "ERROR" in str(verdict).upper()
+                )
+                if use_chamber and ret_amb and not turn_off_ch and not is_safety_abort:
                     try:
                         self._log("Returning chamber to ambient (23.0°C)...")
                         self.hw.set_chamber_temp(23.0)
                     except Exception as amb_exc:
                         logger.warning("Post-test return chamber to 23.0°C failed: %s", amb_exc)
                         self._log(f"WARNING: Could not return chamber to ambient (23.0°C): {amb_exc}")
-                self.hw.close()
+                should_stop_chamber = (not use_chamber) or is_safety_abort or turn_off_ch
+                if use_chamber and not should_stop_chamber:
+                    if ret_amb:
+                        self._log("Chamber left running in CONSTANT mode (returning to 23.0°C).")
+                    else:
+                        self._log("Chamber left running in CONSTANT mode at current setpoint.")
+                self.hw.close(stop_chamber=should_stop_chamber)
 
             end_time_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             summary_meta = {
                 "sample_id": p["sample_id"],
+                "chamber_ramp_mode": ramp_mode_str if use_chamber else "N/A (Chamber Disabled)",
                 "operator": p.get("operator", "") or "N/A",
                 "cell_model": p.get("cell_model", "") or "N/A",
                 "remarks": p.get("remarks", "") or "N/A",
@@ -479,24 +508,48 @@ class AutomationEngine:
             }))
 
     def _run_ramping(self, p, t0, ref_temp, writer, f_csv, record_row):
-        """Step 2: Ramp chamber PDL-3J toward target temperature with pause & live-update support."""
+        """Step 2: Ramp chamber PDL-3J toward target temperature (default rule or custom ramp duration)."""
         last_chamber_setpoint = config.validate_test_temp(self.get_param("target_temp", p["target_temp"]))
         tol = 5.0 if abs(last_chamber_setpoint - 23.0) < 1.0 else 2.0
-        self.hw.set_chamber_temp(last_chamber_setpoint)
-        self._log(f"Chamber PDL-3J set to {last_chamber_setpoint} °C (Tolerance ±{tol}°C).")
+        custom_ramp_en = bool(p.get("chamber_custom_ramp_enabled", False))
+        ramp_hr = max(0, int(p.get("chamber_ramp_hours", 0) or 0))
+        ramp_min = max(0, int(p.get("chamber_ramp_minutes", 30) or 0))
+        total_ramp_s = (ramp_hr * 3600) + (ramp_min * 60)
+
+        use_controlled_ramp = custom_ramp_en and total_ramp_s > 0
+        if custom_ramp_en and total_ramp_s <= 0:
+            self._log("Chamber Ramp: Custom (0h 0m) — commanding target setpoint directly at full speed.")
+        elif use_controlled_ramp:
+            self._log(
+                f"Chamber Ramp: Custom ({ramp_hr}h {ramp_min}m, {total_ramp_s}s) toward {last_chamber_setpoint} °C "
+                f"(Tolerance ±{tol}°C)."
+            )
+        else:
+            self._log(f"Chamber Ramp: Default rule -> {last_chamber_setpoint} °C (Tolerance ±{tol}°C).")
+
+        if not use_controlled_ramp:
+            self.hw.set_chamber_temp(last_chamber_setpoint)
+
+        comm_err_streak = 0
+        start_ta = None
+        last_sent_sp = None
+        ramp_elapsed_s = 0.0
+        last_step_t = time.monotonic()
 
         while not self.stop_event.is_set():
             cur_target = config.validate_test_temp(self.get_param("target_temp", last_chamber_setpoint))
             if self.pause_event is not None and self.pause_event.is_set():
                 self._status(f"STEP 2/5: RAMPING PAUSED (Target: {cur_target}°C)", "#fff3bf", "#d9480f")
+                last_step_t = time.monotonic()
                 self.stop_event.wait(timeout=0.25)
                 continue
 
             if abs(cur_target - last_chamber_setpoint) > 1e-6:
-                self.hw.set_chamber_temp(cur_target)
                 last_chamber_setpoint = cur_target
                 ref_temp = cur_target
                 tol = 5.0 if abs(cur_target - 23.0) < 1.0 else 2.0
+                if not use_controlled_ramp:
+                    self.hw.set_chamber_temp(cur_target)
                 self._log(f"Chamber PDL-3J target updated to {cur_target} °C (Tolerance ±{tol}°C).")
 
             loop_start = time.monotonic()
@@ -511,8 +564,6 @@ class AutomationEngine:
                 )
                 if comm_err_streak >= config.MAX_CONSECUTIVE_COMM_ERRORS:
                     self._safe_mosfet_off("COMM-LOSS WATCHDOG")
-                    mosfet_active = False
-                    verdict = f"ABORTED (CRITICAL: Datalogger Comm-Loss x{comm_err_streak})"
                     self._log(
                         f"CRITICAL SAFETY ABORT (COMM-LOSS WATCHDOG): Datalogger failed {comm_err_streak} "
                         f"consecutive reads ({read_exc}). MOSFET PSU forced OFF immediately."
@@ -524,15 +575,29 @@ class AutomationEngine:
                 raise RuntimeError(
                     f"Invalid NaN sensor reading during RAMPING (Ta={ta}, Tc={tc}, Vc={vc}, I={ia})"
                 )
+
+            if use_controlled_ramp:
+                if start_ta is None:
+                    start_ta = ta
+                now_t = time.monotonic()
+                ramp_elapsed_s += max(0.0, now_t - last_step_t)
+                last_step_t = now_t
+                frac = min(1.0, ramp_elapsed_s / float(total_ramp_s))
+                step_sp = round(start_ta + (cur_target - start_ta) * frac, 2)
+                if last_sent_sp is None or abs(step_sp - last_sent_sp) >= 0.2 or frac >= 1.0:
+                    self.hw.set_chamber_temp(step_sp)
+                    last_sent_sp = step_sp
+
             el = round(time.monotonic() - t0, 1)
             record_row(writer, f_csv, "RAMPING", el, ta, tc, vc, smv, ia, extras)
-            self._data(
-                el, tc, ta, vc, ia, extras,
-                f"STEP 2/5: RAMPING CHAMBER TO {cur_target}°C (Current: {ta:.1f}°C)",
-                "#d0ebff", "#1864ab"
+            status_lbl = (
+                f"STEP 2/5: CUSTOM RAMP TO {cur_target}°C (SP: {last_sent_sp:.1f}°C, Cur: {ta:.1f}°C)"
+                if (use_controlled_ramp and last_sent_sp is not None)
+                else f"STEP 2/5: RAMPING CHAMBER TO {cur_target}°C (Current: {ta:.1f}°C)"
             )
+            self._data(el, tc, ta, vc, ia, extras, status_lbl, "#d0ebff", "#1864ab")
 
-            if abs(ta - cur_target) <= tol:
+            if (not use_controlled_ramp or ramp_elapsed_s >= total_ramp_s) and abs(ta - cur_target) <= tol:
                 self._log(f"Chamber temperature reached target ({ta:.2f} °C). Starting Soaking phase.")
                 break
 
@@ -619,7 +684,7 @@ class AutomationEngine:
 
     def _run_pre_short(self, p, t0, initial_ocv, writer, f_csv, record_row):
         """Step 4: Optional oscilloscope arming & configurable PRE_SHORT baseline countdown."""
-        if p["use_scope"]:
+        if p["use_scope"] and p.get("scope_auto_capture", True):
             sc_cfg = config.normalize_scope_config(p.get("scope_cfg"))
             sc_cfg["scope_profile"] = p.get("scope_profile") or config.DEFAULT_SCOPE_PROFILE
             self.hw.arm_scope(initial_ocv=initial_ocv, scope_cfg=sc_cfg, shunt_ratio=p["shunt_ratio"])
@@ -809,7 +874,7 @@ class AutomationEngine:
                         verdict = "FAIL (SUDDEN CURRENT DROP < 3s)"
                         break
 
-            if p["use_scope"] and not scope_read_done and short_dur >= 2.0:
+            if p["use_scope"] and p.get("scope_auto_capture", True) and not scope_read_done and short_dur >= 2.0:
                 vmin_sc, ipeak_sc = self.hw.read_scope_peak()
                 if ipeak_sc == "OVERFLOW" or vmin_sc == "OVERFLOW":
                     self._log(
@@ -897,6 +962,10 @@ class AutomationEngine:
         return verdict, scope_vmin, scope_ipeak
 
     def _export_excel_report(self, xlsx_path, recovery_csv_path, headers, rows_buffer, meta, en_extras):
+        if str(xlsx_path).lower().endswith(".txt"):
+            return excel_report.export_short_circuit_txt_report(
+                xlsx_path, recovery_csv_path, headers, rows_buffer, meta, en_extras, log_fn=self._log
+            )
         return excel_report.export_short_circuit_report(
             xlsx_path, recovery_csv_path, headers, rows_buffer, meta, en_extras, log_fn=self._log
         )
@@ -905,6 +974,10 @@ class AutomationEngine:
         return resistance_engine.run_resistance_sequence(self, p, real_hw_cls=RealHardware)
 
     def _export_resistance_excel_report(self, xlsx_path, recovery_csv_path, headers, rows_buffer, meta):
+        if str(xlsx_path).lower().endswith(".txt"):
+            return excel_report.export_resistance_txt_report(
+                xlsx_path, recovery_csv_path, headers, rows_buffer, meta, log_fn=self._log
+            )
         return excel_report.export_resistance_report(
             xlsx_path, recovery_csv_path, headers, rows_buffer, meta, log_fn=self._log
         )

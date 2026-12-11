@@ -415,3 +415,102 @@ def export_resistance_report(xlsx_path, recovery_csv_path, headers, rows_buffer,
         logger.exception("Resistance Excel export failed for '%s'", xlsx_path)
         _log(f"Resistance Excel export failed ({e}). Crash-recovery CSV preserved: {recovery_csv_path}")
         return recovery_csv_path
+
+
+def _write_txt_report_file(txt_path, title, summary_pairs, headers, rows_buffer, recovery_path, log_fn=None):
+    """Write a Notepad-friendly UTF-8 CRLF plain-text report (summary header + tab-separated table)."""
+    _log = log_fn if callable(log_fn) else (lambda _m: None)
+    try:
+        lines = [
+            "======================================================================",
+            title,
+            "======================================================================",
+        ]
+        for k, v in summary_pairs:
+            lines.append(f"{k}: {v}")
+        lines.append("")
+        lines.append("----------------------------------------------------------------------")
+        lines.append("RAW DATA (TAB-SEPARATED)")
+        lines.append("----------------------------------------------------------------------")
+        lines.append("\t".join(str(h) for h in headers))
+        for row in rows_buffer:
+            lines.append("\t".join("" if cell is None else str(cell) for cell in row))
+        content = "\r\n".join(lines) + "\r\n"
+        with open(txt_path, "w", encoding="utf-8", newline="") as f:
+            f.write(content)
+        _log(f"Text report saved: {txt_path}")
+        if recovery_path and os.path.exists(recovery_path):
+            try:
+                os.remove(recovery_path)
+            except Exception as rm_exc:
+                _log(f"Notice: Could not delete temporary recovery file: {rm_exc}")
+        return txt_path
+    except Exception as e:
+        _log(f"ERROR saving plain-text report: {e}")
+        return recovery_path
+
+
+def export_short_circuit_txt_report(txt_path, recovery_path, headers, rows_buffer, meta, en_extras, log_fn=None):
+    """Export 3mOhm Cell Short Circuit Test report as plain-text (.txt) for PCs without Excel."""
+    idns = meta.get("instrument_idns") or {}
+    summary_pairs = [
+        ("Sample ID", meta.get("sample_id", "")),
+        ("Mode", meta.get("mode", "")),
+        ("Operator", meta.get("operator", "") or "N/A"),
+        ("Battery/Cell Model", meta.get("cell_model", "") or "N/A"),
+        ("Remarks", meta.get("remarks", "") or "N/A"),
+        ("Start Time", meta.get("start_str", "")),
+        ("End Time", meta.get("end_str", "")),
+        ("Target Temp (C)", meta.get("target_temp_c", "")),
+        ("Chamber Ramp Mode", meta.get("chamber_ramp_mode", "Default rule")),
+        ("Soak Time (min)", meta.get("soak_min", "")),
+        ("MOSFET Gate Voltage (V)", meta.get("mosfet_v", "")),
+        ("Shunt Ratio (A/mV)", meta.get("shunt_ratio", "")),
+        ("PSU IDN", idns.get("psu", "N/A")),
+        ("Datalogger", idns.get("datalogger", "N/A")),
+        ("Chamber IDN", idns.get("chamber", "N/A")),
+        ("Oscilloscope IDN", idns.get("oscilloscope", "N/A")),
+        ("Final Verdict", meta.get("verdict", "")),
+        ("Max Cell Temp (C)", meta.get("max_temp_c", "")),
+        ("Peak Current (A)", meta.get("peak_curr_a", "")),
+        ("Final Voltage (V)", meta.get("final_volt_v", "")),
+        ("Scope Triggered", meta.get("scope_triggered", "N/A")),
+        ("Scope Peak Current (A)", meta.get("scope_ipeak", "N/A")),
+        ("Scope Min Voltage (V)", meta.get("scope_vmin", "N/A")),
+        ("Extra Channels", len(en_extras or [])),
+    ]
+    if meta.get("audit_notes"):
+        summary_pairs.append(("Audit Notes", " | ".join(str(x) for x in meta["audit_notes"])))
+    return _write_txt_report_file(
+        txt_path,
+        "3mOhm CELL SHORT CIRCUIT TEST REPORT (IEC 60079-11)",
+        summary_pairs,
+        headers,
+        rows_buffer,
+        recovery_path,
+        log_fn=log_fn,
+    )
+
+
+def export_resistance_txt_report(txt_path, recovery_path, headers, rows_buffer, meta, log_fn=None):
+    """Export 3mOhm Loop Resistance Verification report as plain-text (.txt) for PCs without Excel."""
+    summary_pairs = [
+        ("Sample ID", meta.get("sample_id", "")),
+        ("Mode", meta.get("mode", "")),
+        ("Timestamp", meta.get("timestamp", "")),
+        ("Injected Current (A)", meta.get("inj_current_a", "")),
+        ("Voltage Limit (V)", meta.get("inj_vlim_v", "")),
+        ("Average Loop Resistance (mOhm)", meta.get("avg_mohm", "")),
+        ("Max Loop Resistance (mOhm)", meta.get("max_mohm", "")),
+        ("Pass Criterion", f"< {config.MAX_LOOP_RESISTANCE_MOHM} mOhm"),
+        ("Final Verdict", meta.get("verdict", "")),
+    ]
+    return _write_txt_report_file(
+        txt_path,
+        "3mOhm LOOP RESISTANCE VERIFICATION REPORT",
+        summary_pairs,
+        headers,
+        rows_buffer,
+        recovery_path,
+        log_fn=log_fn,
+    )

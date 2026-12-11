@@ -31,9 +31,10 @@ def run_resistance_sequence(engine, p, real_hw_cls=RealHardware):
     res_dir = config.get_log_output_dir(base_log_dir, config.MODE_VERIFY_RES_REAL, is_scope=False)
 
     ts_file = datetime.now().strftime("%Y%m%d_%H%M%S")
+    is_txt = str(p.get("report_format") or "xlsx").strip().lower() == "txt"
     base_name = f"{p['sample_id']}_RESCHECK_{ts_file}"
-    recovery_csv_path = os.path.join(res_dir, f"{base_name}_recovery.csv")
-    xlsx_path = os.path.join(res_dir, f"{base_name}.xlsx")
+    recovery_csv_path = os.path.join(res_dir, f"{base_name}_recovery.{'txt' if is_txt else 'csv'}")
+    xlsx_path = os.path.join(res_dir, f"{base_name}.{'txt' if is_txt else 'xlsx'}")
 
     # Verify Resistance strictly targets real hardware only (never simulated hardware)
     engine.hw = real_hw_cls(shunt_ratio=p["shunt_ratio"])
@@ -64,7 +65,7 @@ def run_resistance_sequence(engine, p, real_hw_cls=RealHardware):
         engine._soak_timer(0.0, 0.0, "SKIPPED")
         conn_msg = engine.hw.connect_resistance_mode(p)
         engine._log(conn_msg)
-        engine._log(f"Resistance Check Excel Output Target: {xlsx_path}")
+        engine._log(f"Resistance Check Output Target: {xlsx_path}")
         engine._safe_injection_off("RESISTANCE STARTUP CHECK")
         engine._safe_mosfet_off("RESISTANCE STARTUP CHECK")
 
@@ -125,7 +126,7 @@ def run_resistance_sequence(engine, p, real_hw_cls=RealHardware):
         eff_duration_s = duration_s
         engine._log(f"Warmup complete — measuring internal resistance for {duration_s:.1f}s...")
         with open(recovery_csv_path, mode="w", newline="", encoding="utf-8") as f_csv:
-            writer = csv.writer(f_csv)
+            writer = csv.writer(f_csv, delimiter="\t", lineterminator="\r\n") if is_txt else csv.writer(f_csv)
             writer.writerow(headers)
             f_csv.flush()
 

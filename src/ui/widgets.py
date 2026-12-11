@@ -47,12 +47,29 @@ class ToolTip:
 
         w, h = win.winfo_reqwidth(), win.winfo_reqheight()
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        # Reserve space for the Windows taskbar (~48px) and parent window bottom edge
+        max_bottom = sh - 56
+        try:
+            top = self.widget.winfo_toplevel()
+            top_bottom = top.winfo_rooty() + top.winfo_height() - 8
+            if top_bottom < max_bottom:
+                max_bottom = top_bottom
+        except Exception:
+            pass
         x = self.widget.winfo_rootx() + 14
         y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
         if x + w > sw - 8:
             x = max(8, sw - w - 8)
-        if y + h > sh - 8:
-            y = max(8, self.widget.winfo_rooty() - h - 6)
+        if y + h > max_bottom:
+            y = self.widget.winfo_rooty() - h - 6
+        if y < 8:
+            y = 8
+        elif y + h > sh - 56:
+            y = max(8, sh - 56 - h)
+        try:
+            win.wm_attributes("-topmost", True)
+        except Exception:
+            pass
         win.wm_geometry(f"+{x}+{y}")
         self._tip_win = win
 
